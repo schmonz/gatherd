@@ -125,7 +125,7 @@ rest_packages:
   - scdoc                  # arch-update
   - rpcsvc-proto           # autofs
   - sssd                   # autofs
-  - go                     # captive-browser-git, claude-cowork-service
+  - go                     # captive-browser-git
   - bash-completion        # clight
   - cmake                  # clight, clightd, libmodule, thinkfan
   - gsl                    # clight
@@ -383,7 +383,6 @@ aur_slow_packages:
 # Same, but SIGILLs on pre-AVX CPUs — gated on has_avx.
 aur_slow_avx_packages:
   - claude-code
-  - claude-cowork-service
 
 # Alternate desktop session, gated on want_mavernix. Its compositor plugins
 # load only into the Wayfire they were built against.

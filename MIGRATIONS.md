@@ -89,6 +89,18 @@ unexpected path) exits nonzero, which is the answer that licenses deletion.
   check: tar -tf /var/cache/gatherd-aur/gatherd-aur.db.tar.zst | grep -qE '^teams-for-linux-electron-bin-[0-9][^/]*/desc$'
   fresh-install expectation: absent (pure migration)
   measured: 2026-11-16 present in a scratch db repo-added from the old package (calibrated); absent here after a manual repo-remove; fresh install not yet measured
+- roles/aur/tasks/slow.yml:60 — Remove the deprecated claude-cowork-service
+  shape: state: absent
+  thing: claude-cowork-service, superseded by the Cowork backend in claude-desktop and gone from the AUR
+  check: pacman -Qq claude-cowork-service >/dev/null 2>&1
+  fresh-install expectation: absent (pure migration)
+  measured: 2026-12-06 present on a converged machine (calibrated); fresh install not yet measured
+- roles/aur/tasks/slow.yml:71 — Drop claude-cowork-service from the local AUR repo
+  shape: repo-remove
+  thing: the claude-cowork-service entry in the gatherd-aur database, which `aur sync --upgrades` would try to rebuild
+  check: tar -tf /var/cache/gatherd-aur/gatherd-aur.db.tar.zst | grep -qE '^claude-cowork-service-[0-9][^/]*/desc$'
+  fresh-install expectation: absent (pure migration)
+  measured: 2026-12-06 present on a converged machine (calibrated); fresh install not yet measured
 - roles/desktop/tasks/core.yml:40 — Remove obsolete per-user gatherd-askpass
   shape: state: absent
   check: test -e "$TARGET_HOME/.local/bin/gatherd-askpass"

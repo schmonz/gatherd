@@ -57,6 +57,27 @@
         - _repo_remove_electron.rc != 0
         - "'not found' not in _repo_remove_electron.stderr"
 
+    - name: Remove the deprecated claude-cowork-service
+      # Its maintainer retired it once Anthropic's own Linux build of Claude
+      # Desktop, which claude-desktop repackages, shipped its own Cowork
+      # backend; then it left the AUR. Machines converged before carry it; a
+      # fresh repave never installs it.
+      community.general.pacman:
+        name: claude-cowork-service
+        state: absent
+      become: true
+      become_user: root
+
+    - name: Drop claude-cowork-service from the local AUR repo
+      # Same reason as the Slack and Teams entries above: `aur sync --upgrades`
+      # would try to rebuild it, and the AUR no longer has it.
+      ansible.builtin.command: "repo-remove {{ aur_repo_dir }}/{{ aur_repo_name }}.db.tar.zst claude-cowork-service"
+      register: _repo_remove_cowork
+      changed_when: _repo_remove_cowork.rc == 0
+      failed_when:
+        - _repo_remove_cowork.rc != 0
+        - "'not found' not in _repo_remove_cowork.stderr"
+
     - name: Install slow AUR packages
       community.general.pacman:
         name: "{{ aur_slow_packages }}"
@@ -75,8 +96,8 @@
 
     - name: Build programs that use AVX or newer instructions
       # claude-code is a native Node bundle that uses AVX/SSE4 instructions and
-      # SIGILLs on pre-AVX CPUs (e.g. the Core 2 T60); claude-cowork-service is
-      # useless without it. On those machines, SSH in from an AVX-capable box.
+      # SIGILLs on pre-AVX CPUs (e.g. the Core 2 T60). On those machines, SSH in
+      # from an AVX-capable box.
       ansible.builtin.command: "{{ aur_sync_command }} {{ aur_slow_avx_packages | join(' ') }}"
       environment: "{{ aur_build_environment }}"
       register: _aur_sync_avx

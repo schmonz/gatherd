@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Build every package on the fleet list, inside the throwaway VM.
+
+Runs as an unprivileged user with passwordless sudo. Each package is built and
+then installed before the next one starts, because later ones link against
+earlier ones and `aur sync` cannot resolve the fingerprint set in one go.
+
+One package failing is a normal night: it is reported, its last version stays
+in the repository, and the run carries on. Exit 0 means the run finished.
+
+The previous manifest says what each package looked like last time. It is what
+separates a library problem that is new, and worth a rebuild, from one that a
+rebuild has already failed to fix.
+
+Usage: guest-build --src <gatherd checkout> --repo <dir> [--previous <json>]
+       writes <repo>/results.json, and <repo>/<package>.log for each failure
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+DB = 'gatherd-fleet'
+# The same flags gatherd's own builds use, minus --no-sync: here the user may
+# sudo, so aurutils refreshes pacman's copy of the repository by itself.
+SYNC = ['aur', 'sync', '--database', DB, '--no-view', '--no-confirm',
+        '--cleanbuild', '--makepkg-args', '--skippgpcheck']
+BUILD = ['aur', 'build', '--database', DB, '--no-confirm', '--syncdeps',
+         '--cleanbuild', '--margs', '--skippgpcheck']
+# Overridable only so tests can reach the timeout and stay out of /etc.
+LIMIT = float(os.environ.get('GUEST_BUILD_LIMIT', 45 * 60))
+ETC = Path(os.environ.get('GUEST_BUILD_ETC', '/etc'))
+
+
+def run(argv, log, cwd=None, limit=None):
+    """Run argv with its output appended to log. True if it exited 0 in time."""
+    with open(log, 'ab') as out:
+        out.write(f'$ {" ".join(map(str, argv))}\n'.encode())
+        out.flush()
+        # Its own session, so that a timeout takes the compilers down too.
+        child = subprocess.Popen(argv, cwd=cwd, stdout=out, stderr=out,
+                                 stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            return child.wait(timeout=limit) == 0
+        except subprocess.TimeoutExpired:
+            out.write(f'\ngave up after {limit:.0f}s\n'.encode())
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+            return False
+
+
+def must(argv, log, cwd=None):
+    if not run(argv, log, cwd):
+        sys.stderr.write(Path(log).read_text(errors='replace')[-4000:])
+        raise SystemExit(f'guest-build: {" ".join(map(str, argv))} failed')
+
+
+def install_text(text, path):
+    """Append text to a root-owned file."""
+    subprocess.run(['sudo', 'mkdir', '-p', str(path.parent)], check=True)
+    subprocess.run(['sudo', 'tee', '-a', str(path)], input=text, text=True,
+                   stdout=subprocess.DEVNULL, check=True)
+
+
+class Fleet:
+    def __init__(self, src, repo, previous):
+        self.src, self.repo = src, repo
+        self.previous = {p['name']: p for p in previous.get('packages', [])}
+        self.work = Path.home() / 'fleet-work'
+        shutil.rmtree(self.work, ignore_errors=True)
+        self.work.mkdir(parents=True)
+        self.main_log = repo / 'guest-build.log'
+        self.failed = {}
+        config = yaml.safe_load((src / 'group_vars/all/main.yml').read_text())
+        self.rebuild_with = config.get('fleet_rebuild_with') or {}
+
+    # -- the repository ----------------------------------------------------
+
+    def current(self):
+        """{name: entry} for what the database holds now."""
+        found = {}
+        # bsdtar rather than tarfile, which cannot be relied on for zstd.
+        text = subprocess.run(['bsdtar', '-xOf', str(self.repo / f'{DB}.db'), '*/desc'],
+                              capture_output=True, text=True).stdout
+        for block in text.split('%FILENAME%\n')[1:]:
+            fields = dict(re.findall(r'^%(\w+)%\n(.*)$', '%FILENAME%\n' + block, re.M))
+            found[fields['NAME']] = {
+                'name': fields['NAME'], 'pkgbase': fields.get('BASE', fields['NAME']),
+                'version': fields['VERSION'], 'filename': fields['FILENAME']}
+        return found
+
+    def fail(self, pkgbase, stage, log):
+        self.failed.setdefault(pkgbase, {'pkgbase': pkgbase, 'stage': stage,
+                                         'log': Path(log).name})
+
+    def restore(self, name):
+        """Put last time's version of a package back, or drop it if it is new."""
+        old = self.previous.get(name)
+        if old:
+            must(['repo-add', '-q', self.repo / f'{DB}.db.tar.zst',
+                  self.repo / old['filename']], self.main_log)
+        else:
+            must(['repo-remove', '-q', self.repo / f'{DB}.db.tar.zst', name],
+                 self.main_log)
+
+    # -- preparation ---------------------------------------------------------
+
+    def prepare(self, official):
+        database = self.repo / f'{DB}.db.tar.zst'
+        install_text('OPTIONS+=(!debug)\n', ETC / 'makepkg.conf.d/gatherd-fleet.conf')
+        must(['sudo', 'pacman', '-Syu', '--noconfirm'], self.main_log)
+        files = [self.repo / p['filename'] for p in self.previous.values()]
+        must(['repo-add', '-q', database, *files], self.main_log)
+        self.bootstrap(database)
+        install_text(f'\n[{DB}]\nSigLevel = Optional TrustAll\n'
+                     f'Server = file://{self.repo}\n', ETC / 'pacman.conf')
+        must(['sudo', 'pacman', '-Sy'], self.main_log)
+        must(['sudo', 'pacman', '-S', '--noconfirm', '--needed', *official],
+             self.main_log)
+
+    def bootstrap(self, database):
+        """aurutils comes first and by hand: everything below needs it."""
+        text = (self.src / 'packaging/aurutils/PKGBUILD').read_text()
+        version = '-'.join(re.search(rf'^{key}=(\S+)', text, re.M).group(1)
+                           for key in ('pkgver', 'pkgrel'))
+        built = list(self.repo.glob(f'aurutils-{version}-*.pkg.tar.zst'))
+        if not built:
+            here = self.work / 'aurutils'
+            shutil.copytree(self.src / 'packaging/aurutils', here)
+            must(['makepkg', '--syncdeps', '--noconfirm'], self.main_log, here)
+            built = [Path(shutil.copy(p, self.repo))
+                     for p in here.glob('*.pkg.tar.zst')]
+            must(['repo-add', '-q', database, *built], self.main_log)
+        must(['sudo', 'pacman', '-U', '--noconfirm', '--needed', *built], self.main_log)
+
+    # -- building ------------------------------------------------------------
+
+    def checkout(self, name, pkgbase):
+        """A fresh copy of a package's build files."""
+        shutil.rmtree(self.work / pkgbase, ignore_errors=True)
+        vendored = self.src / 'packaging' / name
+        if vendored.is_dir():
+            shutil.copytree(vendored, self.work / pkgbase)
+        elif not run(['aur', 'fetch', pkgbase], self.main_log, self.work, LIMIT):
+            return None
+        return self.work / pkgbase
+
+    def has_vendored(self, name):
+        """Whether the repository holds this version, or a rebuild of it.
+
+        aur sync works this out for AUR packages. aur build would build 1-1
+        again and put it in the database over 1-1.1.
+        """
+        srcinfo = (self.src / 'packaging' / name / '.SRCINFO').read_text()
+        field = dict(re.findall(r'^\s*(epoch|pkgver|pkgrel) = (\S+)', srcinfo, re.M))
+        version = f'{field["pkgver"]}-{field["pkgrel"]}'
+        if 'epoch' in field:
+            version = f'{field["epoch"]}:{version}'
+        have = self.current().get(name, {}).get('version', '')
+        return have == version or have.startswith(version + '.')
+
+    def build(self, kind, name):
+        log = self.repo / f'{name}.log'
+        log.unlink(missing_ok=True)
+        if kind == 'aur':
+            built = run([*SYNC, name], log, self.work, LIMIT)
+        elif self.has_vendored(name):
+            built = True
+        else:
+            built = run([*BUILD, '--new'], log, self.checkout(name, name), LIMIT)
+        # Checked as well as the exit status, because a name nobody builds any
+        # more must not pass for one that is merely up to date.
+        if not built or name not in self.current():
+            self.fail(name, 'build', log)
+        elif not run(['sudo', 'pacman', '-S', '--noconfirm', name], log, limit=LIMIT):
+            self.fail(name, 'install', log)
+            old = self.previous.get(name)
+            if not old or old['version'] != self.current()[name]['version']:
+                self.restore(name)
+        else:
+            log.unlink()
+
+    def rebuild(self, entry):
+        """Build the same version again under a higher pkgrel."""
+        log = self.repo / f'{entry["name"]}.log'
+        log.unlink(missing_ok=True)
+        release = entry['version'].rpartition('-')[2]
+        whole, _, part = release.partition('.')
+        bumped = f'{whole}.{int(part or 0) + 1}'
+        here = self.checkout(entry['name'], entry['pkgbase'])
+        if here is None:
+            return False
+        pkgbuild = here / 'PKGBUILD'
+        pkgbuild.write_text(re.sub(r'^pkgrel=.*$', f'pkgrel={bumped}',
+                                   pkgbuild.read_text(), flags=re.M))
+        return (run([*BUILD, '--force'], log, here, LIMIT) and
+                run(['sudo', 'pacman', '-S', '--noconfirm', entry['name']], log, limit=LIMIT))
+
+    # -- libraries -----------------------------------------------------------
+
+    def findings(self):
+        """{name: [what will not load]}, or None if the check could not look."""
+        log = self.repo / 'sonames.log'
+        done = subprocess.run(
+            [str(self.src / 'scripts/gatherd-assert-sonames'), '--tsv'],
+            env={**os.environ, 'GATHERD_AUR_REPO': DB}, capture_output=True, text=True)
+        log.write_text(done.stdout + done.stderr)
+        if done.returncode not in (0, 1):
+            self.fail('gatherd-assert-sonames', 'sonames', log)
+            return None
+        found = {}
+        for line in done.stdout.splitlines():
+            name, program, missing = line.split('\t')
+            found.setdefault(name, set()).add(f'{program} {missing}')
+        return {name: sorted(what) for name, what in found.items()}
+
+    def installed(self, name):
+        done = subprocess.run(['pacman', '-Q', name], capture_output=True, text=True)
+        return done.stdout.split()[1] if done.returncode == 0 else ''
+
+    def built_against(self, name):
+        return {host: self.installed(host) for host in self.rebuild_with.get(name, [])}
+
+    def repair(self):
+        """Rebuild what a moved library broke. Return the final findings."""
+        now = self.current()
+        found = self.findings()
+
+        def unchanged(name):
+            return name in self.previous and name in now and \
+                self.previous[name]['version'] == now[name]['version']
+
+        def is_new(name, what):
+            return not set(what) <= set(self.previous.get(name, {}).get('findings', []))
+
+        stale = {name for name in self.rebuild_with if unchanged(name) and
+                 self.previous[name].get('built_against') != self.built_against(name)}
+        broken = {name for name, what in (found or {}).items()
+                  if unchanged(name) and is_new(name, what)}
+        rebuilt = set()
+        for name in sorted(stale | broken):
+            if self.rebuild(now[name]):
+                rebuilt.add(name)
+            else:
+                self.fail(name, 'build', self.repo / f'{name}.log')
+                self.restore(name)
+        if rebuilt:
+            before, found = found, self.findings()
+        else:
+            before = found
+        if found is None:
+            return {}
+        for name, what in list(found.items()):
+            if name not in self.previous or not is_new(name, what):
+                continue
+            self.fail(name, 'sonames', self.repo / 'sonames.log')
+            self.restore(name)
+            if unchanged(name):
+                # It was fine last time and rebuilding did not help. Recording
+                # this is what stops tomorrow night from trying again.
+                found[name] = before.get(name, what)
+            else:
+                found[name] = self.previous[name].get('findings', [])
+        return found
+
+    def results(self, found):
+        packages = []
+        for name, entry in sorted(self.current().items()):
+            old = self.previous.get(name, {})
+            if old.get('version') == entry['version'] and 'built_against' in old:
+                against = old['built_against']
+            else:
+                against = self.built_against(name)
+            packages.append({**entry, 'findings': found.get(name, []),
+                             'built_against': against})
+        return {'packages': packages, 'failed': list(self.failed.values())}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--src', type=Path, required=True)
+    parser.add_argument('--repo', type=Path, required=True)
+    parser.add_argument('--previous', type=Path)
+    args = parser.parse_args()
+    results = args.repo / 'results.json'
+    results.unlink(missing_ok=True)
+    previous = json.loads(args.previous.read_text()) if args.previous else {}
+
+    def listed(option):
+        return subprocess.run(
+            [str(args.src / 'scripts/gatherd-check-fleet-packages'), option, str(args.src)],
+            check=True, capture_output=True, text=True).stdout.splitlines()
+
+    fleet = Fleet(args.src.resolve(), args.repo.resolve(), previous)
+    fleet.prepare(listed('--official'))
+    for line in listed('--list'):
+        print(line, flush=True)
+        fleet.build(*line.split())
+    found = fleet.repair()
+    # Last, and in one step: its presence is what says the run finished.
+    partial = results.with_suffix('.part')
+    partial.write_text(json.dumps(fleet.results(found), indent=1))
+    partial.rename(results)
+
+
+if __name__ == '__main__':
+    main()

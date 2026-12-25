@@ -396,6 +396,12 @@ aur_slow_avx_packages:
 aur_slow_mavernix_packages:
   - mavernix
 
+# Packages the fleet builder rebuilds whenever another one changes, because they
+# load only into the exact build they were compiled against. Read by
+# fleet/guest-build.
+fleet_rebuild_with:
+  mavernix: [wayfire]
+
 # Vendored PKGBUILDs (packaging/<pkg>/), built into the local repo with
 # aur_build_command and installed by name. In system REST, right after
 # roles/system/tasks/aurutils.yml creates aur and the repo.

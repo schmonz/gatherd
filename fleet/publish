@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Sign what came back from the build VM, and publish it.
+
+Everything under --incoming was written by AUR build scripts, which nobody here
+has read, so it is treated as hostile: names and versions are checked against
+the packages themselves, nothing is unpacked to disk, symlinks are not followed,
+and a file already published is never replaced. That does not make a package
+trustworthy. It keeps one bad build from reaching back and changing others.
+
+manifest.asc is the only thing machines read first. It is one clear-signed file,
+so its content and signature cannot disagree, and it is renamed into place after
+every file it names. Dying at any point leaves the previous one valid.
+
+Usage: publish --incoming <dir> --repo <dir> --gnupg <dir> --head <git sha>
+       exit 0 published, 1 refused with the published manifest untouched
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PACKAGE = re.compile(r'[a-zA-Z0-9@_+][a-zA-Z0-9@._+:-]*\.pkg\.tar\.zst')
+ARCHES = ('x86_64', 'any')
+KEEP = 2
+
+
+class Refused(Exception):
+    pass
+
+
+def text_of(value, what):
+    if not isinstance(value, str):
+        raise Refused(f'results.json: {what} is not text')
+    return value
+
+
+def read_results(incoming):
+    path = incoming / 'results.json'
+    if path.is_symlink() or not path.is_file():
+        raise Refused('the VM returned no results.json, so its run did not finish')
+    try:
+        results = json.loads(path.read_text())
+        packages, failed = results['packages'], results['failed']
+        for entry in packages:
+            for key in ('name', 'pkgbase', 'version', 'filename'):
+                text_of(entry[key], key)
+            if not PACKAGE.fullmatch(entry['filename']):
+                raise Refused(f'results.json: bad file name {entry["filename"]!r}')
+            for finding in entry['findings']:
+                text_of(finding, 'a finding')
+            for host, version in entry['built_against'].items():
+                text_of(version, f'the version of {host}')
+        for entry in failed:
+            text_of(entry['pkgbase'], 'pkgbase')
+            text_of(entry['stage'], 'stage')
+    except (ValueError, KeyError, TypeError, AttributeError) as failure:
+        raise Refused(f'results.json is malformed: {failure!r}') from failure
+    return packages, failed
+
+
+def pkginfo(path):
+    """The .PKGINFO of a package, read without unpacking anything to disk."""
+    try:
+        done = subprocess.run(['bsdtar', '-xOqf', str(path), '.PKGINFO'],
+                              capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired as failure:
+        raise Refused(f'{path.name}: cannot read .PKGINFO') from failure
+    fields = dict(re.findall(r'^(\w+) = (.*)$',
+                             done.stdout[:1 << 20].decode(errors='replace'), re.M))
+    if done.returncode != 0 or not {'pkgname', 'pkgver', 'arch'} <= fields.keys():
+        raise Refused(f'{path.name}: no readable .PKGINFO')
+    return fields
+
+
+def check_identity(path, entry):
+    """Refuse a package that is not the one its name and results.json claim."""
+    info = pkginfo(path)
+    if info['arch'] not in ARCHES:
+        raise Refused(f'{path.name}: built for {info["arch"]}')
+    honest = f'{info["pkgname"]}-{info["pkgver"]}-{info["arch"]}.pkg.tar.zst'
+    if path.name != honest:
+        raise Refused(f'{path.name} is really {honest}')
+    claimed = (entry['name'], entry['version'], entry['pkgbase'])
+    actual = (info['pkgname'], info['pkgver'], info.get('pkgbase', info['pkgname']))
+    if claimed != actual:
+        raise Refused(f'results.json calls {path.name} {claimed}, but it is {actual}')
+
+
+class Signer:
+    def __init__(self, home):
+        self.gpg = ['gpg', '--homedir', str(home), '--batch', '--yes', '--quiet']
+
+    def sign(self, mode, source, target):
+        done = subprocess.run([*self.gpg, '--output', str(target), mode, str(source)],
+                              capture_output=True, text=True)
+        if done.returncode != 0:
+            raise Refused(f'cannot sign {source.name}: {done.stderr.strip()}')
+
+    def valid(self, path):
+        return subprocess.run([*self.gpg, '--verify', f'{path}.sig', str(path)],
+                              capture_output=True).returncode == 0
+
+    def read(self, path):
+        """The JSON inside a clear-signed file, or None without a good one."""
+        done = subprocess.run([*self.gpg, '--decrypt', str(path)], capture_output=True)
+        return json.loads(done.stdout) if done.returncode == 0 else None
+
+
+def settle(partial, target):
+    """Give a finished file its real name, once its contents are on the disk."""
+    with open(partial, 'rb') as handle:
+        os.fsync(handle.fileno())
+    os.replace(partial, target)
+    directory = os.open(target.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def store(entry, incoming, repo, signer):
+    """Make sure one package is published, and return its manifest entry."""
+    target = repo / entry['filename']
+    signature = Path(f'{target}.sig')
+    if not target.exists():
+        source = incoming / entry['filename']
+        if source.is_symlink() or not source.is_file():
+            raise Refused(f'{entry["filename"]} is listed but did not arrive')
+        partial = Path(f'{target}.part')
+        shutil.copyfile(source, partial)
+        check_identity(source, entry)
+        settle(partial, target)
+    else:
+        check_identity(target, entry)
+    if not signature.exists():
+        partial = Path(f'{signature}.part')
+        signer.sign('--detach-sign', target, partial)
+        settle(partial, signature)
+    if not signer.valid(target):
+        raise Refused(f'{target.name}: the published file does not match its signature')
+    with open(target, 'rb') as handle:
+        digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+    return {'name': entry['name'], 'version': entry['version'],
+            'pkgbase': entry['pkgbase'], 'filename': entry['filename'],
+            'sha256': digest, 'size': target.stat().st_size,
+            'findings': entry['findings'], 'built_against': entry['built_against']}
+
+
+def prune(repo, manifest):
+    wanted = {entry['filename'] for entry in manifest['packages']}
+    versions = {}
+    for path in repo.glob('*.pkg.tar.zst'):
+        versions.setdefault(path.name.rsplit('-', 3)[0], []).append(path)
+    for paths in versions.values():
+        # What the manifest names counts towards the total, whatever its age.
+        paths.sort(key=lambda p: (p.name in wanted, p.stat().st_mtime_ns), reverse=True)
+        for path in paths[KEEP:]:
+            if path.name not in wanted:
+                Path(f'{path}.sig').unlink(missing_ok=True)
+                path.unlink()
+
+
+def publish(incoming, repo, signer, head):
+    packages, failed = read_results(incoming)
+    for leftover in repo.glob('*.part'):
+        leftover.unlink()
+    published = repo / 'manifest.asc'
+    previous = {'packages': [], 'failed': []}
+    if published.exists():
+        previous = signer.read(published)
+        if previous is None:
+            raise Refused(f'{published} does not verify; look at it before going on')
+    before = {entry['name'] for entry in previous['packages']}
+    lost = before - {entry['name'] for entry in packages}
+    if len(lost) * 4 > len(before):
+        raise Refused(f'this run lost {len(lost)} of {len(before)} packages: '
+                      f'{" ".join(sorted(lost))}')
+
+    # A test can set the date, to see that a later night does not change it.
+    today = os.environ.get('FLEET_PUBLISH_TODAY') or datetime.date.today().isoformat()
+    since = {entry['pkgbase']: entry['since'] for entry in previous['failed']}
+    manifest = {
+        'format': 1,
+        'gatherd_head': head,
+        'built_at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+        'packages': [store(entry, incoming, repo, signer) for entry in packages],
+        'failed': [{'pkgbase': entry['pkgbase'], 'stage': entry['stage'],
+                    'since': since.get(entry['pkgbase'], today)} for entry in failed],
+    }
+    if os.environ.get('FLEET_PUBLISH_STOP_BEFORE') == 'manifest':
+        os._exit(9)
+    plain, partial = repo / 'manifest.json.part', repo / 'manifest.asc.part'
+    plain.write_text(json.dumps(manifest, indent=1) + '\n')
+    signer.sign('--clear-sign', plain, partial)
+    settle(partial, published)
+    plain.unlink()
+    prune(repo, manifest)
+    print(f'published {len(manifest["packages"])} packages; '
+          f'{len(manifest["failed"])} failed')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for option in ('--incoming', '--repo', '--gnupg'):
+        parser.add_argument(option, type=Path, required=True)
+    parser.add_argument('--head', required=True)
+    args = parser.parse_args()
+    try:
+        publish(args.incoming, args.repo, Signer(args.gnupg), args.head)
+    except Refused as why:
+        print(f'publish: refused: {why}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

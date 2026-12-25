@@ -1,0 +1,171 @@
+# shellcheck shell=bash
+# A throwaway Arch VM, for scripts that source this file.
+#
+#   image=$(vm_fetch_image <dir>)    newest Arch cloud image, checksum verified
+#   vm_start <image> <run-dir>       boot a fresh overlay; 0 once SSH answers
+#   vm_ssh <root|builder> <command>  run a command; never reads stdin
+#   vm_push <src> <user>:<dest>      rsync -a in
+#   vm_pull <user>:<src> <dest>      rsync -a out
+#   vm_stop                          power off, then kill if it will not go
+#
+# Sourcing this takes over the EXIT, INT, TERM and HUP traps, so that no caller
+# can end with a VM still running.
+#
+# Runs on Linux Mint, so nothing here may assume pacman.
+
+: "${VM_CPUS:=8}" "${VM_MEM:=16384}" "${VM_DISK:=60G}"
+: "${VM_BOOT_TIMEOUT:=180}" "${VM_BOOT_ATTEMPTS:=3}"
+: "${VM_QEMU:=qemu-system-x86_64}"
+: "${VM_IMAGE_URL:=https://fastly.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2}"
+
+VM_PID=
+VM_PORT=
+VM_RUN=
+_vm_status=
+
+_vm_say() { printf 'vm: %s\n' "$*" >&2; }
+
+_vm_kill() {
+    [ -n "$VM_PID" ] || return 0
+    kill "$VM_PID" 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$VM_PID" 2>/dev/null || break
+        sleep 0.2
+    done
+    kill -9 "$VM_PID" 2>/dev/null
+    wait "$VM_PID" 2>/dev/null
+    VM_PID=
+}
+
+trap '_vm_status=$?; _vm_kill; exit "$_vm_status"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+vm_fetch_image() {
+    local dir=$1 name=${VM_IMAGE_URL##*/} want have
+    if want=$(curl -fsSL --max-time 60 "$VM_IMAGE_URL.SHA256") &&
+        want=${want%% *} && [ "${#want}" -eq 64 ]; then
+        if [ -f "$dir/$name" ]; then
+            have=$(sha256sum < "$dir/$name")
+            [ "${have%% *}" = "$want" ] && { echo "$dir/$name"; return 0; }
+        fi
+        if curl -fsSL --max-time 3600 -o "$dir/$name.part" "$VM_IMAGE_URL"; then
+            have=$(sha256sum < "$dir/$name.part")
+            if [ "${have%% *}" = "$want" ]; then
+                mv "$dir/$name.part" "$dir/$name"
+                echo "$dir/$name"
+                return 0
+            fi
+            _vm_say "the downloaded image does not match its checksum"
+        fi
+    fi
+    rm -f "$dir/$name.part"
+    if [ -f "$dir/$name" ]; then
+        _vm_say "cannot get a newer image; keeping the image from $(date -r "$dir/$name" +%F)"
+        echo "$dir/$name"
+        return 0
+    fi
+    _vm_say "cannot get an image, and there is no earlier one"
+    return 1
+}
+
+_vm_ssh_options() {
+    # The guest makes its host key as it boots, so there is nothing to check it
+    # against. The connection never leaves loopback.
+    printf '%s\n' -i "$VM_RUN/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+        -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o LogLevel=ERROR -o ConnectTimeout=5
+}
+
+vm_ssh() {
+    local user=$1 options
+    shift
+    mapfile -t options < <(_vm_ssh_options)
+    # In the background and waited for, because bash runs no trap until a
+    # foreground child ends, and a build can hold one for hours. -n because a
+    # background ssh, and a script read from stdin, must not share it.
+    ssh -n -T -p "$VM_PORT" "${options[@]}" "$user@127.0.0.1" "$*" &
+    wait $!
+}
+
+_vm_rsync() {
+    local options
+    mapfile -t options < <(_vm_ssh_options)
+    rsync -a -e "ssh -p $VM_PORT ${options[*]}" "$@" &
+    wait $!
+}
+
+vm_push() { _vm_rsync "$1" "${2%%:*}@127.0.0.1:${2#*:}"; }
+vm_pull() { _vm_rsync "${1%%:*}@127.0.0.1:${1#*:}" "$2"; }
+
+_vm_seed() {
+    local key
+    key=$(cat "$VM_RUN/key.pub")
+    mkdir -p "$VM_RUN/seed"
+    printf 'instance-id: %s\nlocal-hostname: fleet\n' "${VM_RUN##*/}" > "$VM_RUN/seed/meta-data"
+    cat > "$VM_RUN/seed/user-data" <<SEED
+#cloud-config
+disable_root: false
+users:
+  - name: root
+    ssh_authorized_keys: ["$key"]
+  - name: builder
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys: ["$key"]
+SEED
+    # cloud-init's NoCloud source looks for a filesystem labelled cidata.
+    genisoimage -quiet -output "$VM_RUN/seed.iso" -volid cidata -joliet -rock \
+        "$VM_RUN/seed/user-data" "$VM_RUN/seed/meta-data"
+}
+
+_vm_answers() {
+    local deadline=$((SECONDS + VM_BOOT_TIMEOUT))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        kill -0 "$VM_PID" 2>/dev/null || return 1
+        vm_ssh root true 2>/dev/null && return 0
+        sleep 1
+    done
+    return 1
+}
+
+vm_start() {
+    local image attempt
+    image=$(realpath "$1")
+    VM_RUN=$(realpath "$2")
+    [ -f "$VM_RUN/key" ] || ssh-keygen -q -t ed25519 -N '' -f "$VM_RUN/key" || return 1
+    _vm_seed || return 1
+    # More than one attempt because, measured on pet-power-plant on 2026-12-25,
+    # two boots in ten took SSH connections and never sent a banner. The
+    # consoles are kept so that the next one can be explained.
+    for attempt in $(seq "$VM_BOOT_ATTEMPTS"); do
+        rm -f "$VM_RUN/disk.qcow2"
+        qemu-img create -q -f qcow2 -b "$image" -F qcow2 "$VM_RUN/disk.qcow2" "$VM_DISK" || return 1
+        VM_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+        : > "$VM_RUN/console.$attempt.log"
+        "$VM_QEMU" -enable-kvm -cpu host -m "$VM_MEM" -smp "$VM_CPUS" \
+            -drive "file=$VM_RUN/disk.qcow2,if=virtio" \
+            -drive "file=$VM_RUN/seed.iso,media=cdrom" \
+            -nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$VM_PORT-:22" \
+            -display none -serial "file:$VM_RUN/console.$attempt.log" \
+            </dev/null >"$VM_RUN/qemu.$attempt.log" 2>&1 &
+        VM_PID=$!
+        if _vm_answers; then
+            return 0
+        fi
+        _vm_say "boot $attempt of $VM_BOOT_ATTEMPTS did not answer; see $VM_RUN/console.$attempt.log"
+        _vm_kill
+    done
+    return 1
+}
+
+vm_stop() {
+    [ -n "$VM_PID" ] || return 0
+    vm_ssh root poweroff >/dev/null 2>&1
+    for _ in $(seq 30); do
+        kill -0 "$VM_PID" 2>/dev/null || break
+        sleep 1
+    done
+    _vm_kill
+}

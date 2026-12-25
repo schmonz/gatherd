@@ -1,0 +1,139 @@
+#!/bin/bash
+# Tests for fleet/vm.sh.
+#
+# The stub half puts a QEMU that never answers behind the real library, because
+# a boot that hangs is the case that has actually happened (two of ten on
+# pet-power-plant). The live half boots a real VM and needs KVM and 570 MB:
+#
+#   GATHERD_FLEET_LIVE=1 tests/fleet-vm
+#
+# Usage: tests/fleet-vm
+
+set -u
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+LIB="$REPO/fleet/vm.sh"
+PASS=0
+FAIL=0
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+ok()     { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+bad()    { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; }
+assert() { _d=$1; shift; if "$@"; then ok "$_d"; else bad "$_d"; fi; }
+eq()     { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$2' got '$3')"; fi; }
+
+# Stubs. The QEMU records its pid and sleeps; the image tools just make files,
+# so these tests need neither QEMU nor an ISO maker installed.
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/qemu-stub" <<'STUB'
+#!/bin/sh
+echo $$ >> "$STUB_PIDS"
+printf '%s\n' "$*" >> "$STUB_ARGS"
+exec sleep 600
+STUB
+cat > "$WORK/bin/qemu-img" <<'STUB'
+#!/bin/sh
+for last in "$@"; do :; done
+for a in "$@"; do case "$a" in *.qcow2) out=$a ;; esac; done
+: > "$out"
+STUB
+cat > "$WORK/bin/genisoimage" <<'STUB'
+#!/bin/sh
+while [ $# -gt 0 ]; do [ "$1" = -output ] && : > "$2"; shift; done
+STUB
+chmod +x "$WORK/bin"/*
+export STUB_PIDS="$WORK/pids" STUB_ARGS="$WORK/args"
+
+lib() { # run a snippet with the library sourced and the stubs in front
+    PATH="$WORK/bin:$PATH" VM_QEMU=qemu-stub VM_BOOT_TIMEOUT=2 \
+        bash -c '. "$1"; shift; eval "$1"' _ "$LIB" "$1"
+}
+survivors() {
+    _n=0
+    while read -r _p; do kill -0 "$_p" 2>/dev/null && _n=$((_n + 1)); done < "$STUB_PIDS"
+    echo "$_n"
+}
+
+# 1. A VM that never answers: three tries, three consoles, nothing left running.
+mkdir "$WORK/run"; : > "$WORK/image.qcow2"
+lib "vm_start '$WORK/image.qcow2' '$WORK/run'" > "$WORK/out" 2>&1; rc=$?
+eq "a VM that never answers fails" 1 "$rc"
+eq "after exactly three launches" 3 "$(wc -l < "$STUB_PIDS")"
+eq "keeping every console" 3 "$(find "$WORK/run" -name 'console.*.log' | wc -l)"
+eq "and leaving no QEMU behind" 0 "$(survivors)"
+assert "SSH is forwarded from loopback only" \
+    sh -c '! grep -v "hostfwd=tcp:127\.0\.0\.1:[0-9]*-:22" "$1" | grep -q .' _ "$STUB_ARGS"
+
+# 2. The caller is killed mid-boot.
+: > "$STUB_PIDS"; mkdir "$WORK/run2"
+PATH="$WORK/bin:$PATH" VM_QEMU=qemu-stub VM_BOOT_TIMEOUT=60 \
+    bash -c '. "$1"; vm_start "$2" "$3"' _ "$LIB" "$WORK/image.qcow2" "$WORK/run2" >/dev/null 2>&1 &
+caller=$!
+for _ in $(seq 50); do [ -s "$STUB_PIDS" ] && break; sleep 0.1; done
+kill -TERM "$caller"; wait "$caller"; rc=$?
+eq "a killed caller reports the signal" 143 "$rc"
+eq "and takes its QEMU with it" 0 "$(survivors)"
+
+# 3. The caller's own exit code survives the cleanup.
+lib "exit 7" >/dev/null 2>&1; eq "the cleanup keeps the caller's exit code" 7 "$?"
+
+# 4. A command can be interrupted while the VM is busy, and passes on its status.
+cat > "$WORK/bin/ssh" <<'STUB'
+#!/bin/sh
+for a in "$@"; do last=$a; done
+exec sh -c "$last"
+STUB
+chmod +x "$WORK/bin/ssh"
+lib "vm_ssh builder 'exit 5'" >/dev/null 2>&1; eq "vm_ssh returns the remote status" 5 "$?"
+eq "vm_ssh returns the remote output" hello "$(lib "vm_ssh builder 'echo hello'" 2>/dev/null)"
+eq "vm_ssh does not eat its caller's stdin" kept \
+    "$(printf 'kept\n' | lib "vm_ssh builder cat >/dev/null; cat" 2>/dev/null)"
+rm "$WORK/bin/ssh"
+
+# 5. The image: fetched, checked, kept when the mirror misbehaves.
+IMG=Arch-Linux-x86_64-cloudimg.qcow2
+mkdir "$WORK/mirror" "$WORK/images"
+publish() { printf '%s' "$1" > "$WORK/mirror/$IMG"; (cd "$WORK/mirror" && sha256sum "$IMG" > "$IMG.SHA256"); }
+fetch() { VM_IMAGE_URL="file://$WORK/mirror/$IMG" lib "vm_fetch_image '$WORK/images'" 2>"$WORK/err"; }
+publish one
+path=$(fetch); eq "a first fetch prints the image path" "$WORK/images/$IMG" "$path"
+eq "and fetches it" one "$(cat "$path")"
+touch -d '2020-01-01' "$path"; fetch >/dev/null
+eq "an unchanged image is not fetched again" 2020 "$(date -r "$path" +%Y)"
+publish two; fetch >/dev/null; eq "a new image replaces the old" two "$(cat "$path")"
+publish three; printf corrupt > "$WORK/mirror/$IMG"
+path=$(fetch); eq "a corrupt download still prints a path" "$WORK/images/$IMG" "$path"
+eq "which is the previous image" two "$(cat "$path")"
+assert "and says so" grep -q 'keeping the image from' "$WORK/err"
+rm -r "$WORK/mirror"; path=$(fetch); eq "so does an unreachable mirror" two "$(cat "$path")"
+rm -r "$WORK/images"; mkdir "$WORK/images"
+fetch >/dev/null; eq "with no previous image it fails" 1 "$?"
+
+if [ "${GATHERD_FLEET_LIVE:-}" = 1 ]; then
+    live="${GATHERD_FLEET_DIR:-$HOME/.local/share/gatherd-fleet}"
+    mkdir -p "$live/images" "$live/runs"
+    run=$(mktemp -d "$live/runs/test.XXXXXX")
+    head -c 5000000 /dev/urandom > "$WORK/blob"
+    bash -c '
+        . "$1"; image=$(vm_fetch_image "$2") || exit 10
+        vm_start "$image" "$3" || exit 11
+        [ "$(vm_ssh builder id -un)" = builder ] || exit 12
+        vm_ssh builder sudo -n true || exit 13
+        vm_push "$4" builder:blob && vm_pull builder:blob "$4.back" || exit 14
+        cmp "$4" "$4.back" || exit 15
+        echo "$VM_PID" > "$4.pid"
+        vm_stop; ! kill -0 "$(cat "$4.pid")" 2>/dev/null || exit 16
+    ' _ "$LIB" "$live/images" "$run" "$WORK/blob"
+    rc=$?
+    eq "a real VM boots, runs commands, copies both ways and stops" 0 "$rc"
+    echo "attempts: $(find "$run" -name 'console.*.log' | wc -l)"
+    if [ "$(find "$run" -name 'console.*.log' | wc -l)" -gt 1 ] || [ "$rc" -ne 0 ]; then
+        echo "consoles kept in $run"
+    else
+        rm -rf "$run"
+    fi
+fi
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

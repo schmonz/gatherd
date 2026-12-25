@@ -691,7 +691,6 @@ replaces the current "iCloud syncs on unlock" verify step.
 - **Geolocation**: enable via `xdg-desktop-portal-gtk` or punt.
 - **Auto light/dark mode**: via geolocation or simple timer.
 - **Lid close**: mute + lock + suspend (non-Chromebook).
-- **Hot corners**: lower-right → lock + sleep display; upper-right → lock.
 - **More dotfiles**: currently only `.gitconfig` and `.tmux.conf` are symlinked.
   Want to use more without losing system-provided defaults (sway configs, waybar,
   foot, etc. come from `sway-install.sh` and are patched by Ansible). Options:

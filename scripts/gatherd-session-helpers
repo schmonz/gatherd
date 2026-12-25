@@ -151,6 +151,8 @@ start_now "/usr/lib/xdg-desktop-portal"  # needs: xdg-desktop-portal
 start_now "$bin/gatherd-prompt-captiveportal"  # needs: networkmanager coreutils procps-ng sway libnotify
 # Reports the CORE run's outcome, which is settled before the greeter appears.
 start_now "$bin/gatherd-prompt-lastrun"  # needs: libnotify coreutils
+# Everything it and gatherd-sleep-display run is base, gtklock included.
+start_now "$bin/gatherd-hot-corners"  # needs: python python-gobject gtk3 gtk-layer-shell gtklock swayidle sway
 
 # --- When its own renderer exists ---
 

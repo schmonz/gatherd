@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""gatherd-hot-corners -- run a command when the pointer rests in a corner.
+
+Upper right locks the session; lower right locks it and turns the displays off
+(gatherd-sleep-display).
+
+Our own rather than waycorner, the one packaged Wayland hot-corner tool: 0.2.3
+aborts on sway 1.12 with "Attempted to dispatch unknown opcode 0 for wl_shm"
+(measured 2026-12-24; upstream issue #43, no code change since 2024).
+gtk-layer-shell and python-gobject are both already on the base image, gtklock
+being the reason for the first, so this needs no package of its own and starts
+with the session.
+
+Each corner is a 2x2 transparent overlay surface. The pointer stops at the very
+corner pixel anyway, and an overlay swallows clicks, so the smaller it is the
+less it takes from waybar's power button in the upper right. A corner fires only
+after the pointer has rested DWELL_MS in it, once per visit: sweeping through on
+the way to that button does nothing.
+
+--dry-run sends a notification naming the corner instead of running anything,
+so a corner can be exercised on a live session without locking it.
+"""
+
+import os
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell  # noqa: E402
+
+DWELL_MS = 500
+SIZE = 2
+BIN = os.path.expanduser("~/.local/bin")
+
+CORNERS = {
+    "top_right": ((GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.RIGHT), ["gtklock", "-d"]),
+    "bottom_right": (
+        (GtkLayerShell.Edge.BOTTOM, GtkLayerShell.Edge.RIGHT),
+        [os.path.join(BIN, "gatherd-sleep-display")],
+    ),
+}
+
+DRY_RUN = "--dry-run" in sys.argv[1:]
+
+
+def fire(name, command):
+    if DRY_RUN:
+        command = ["notify-send", "gatherd-hot-corners", name]
+    # Detached and silent: a lock screen outlives this call by design, and a
+    # failure to start one must not take the other corner down with it.
+    try:
+        subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as e:
+        print(f"gatherd-hot-corners: {name}: {e}", file=sys.stderr)
+
+
+class Corner(Gtk.Window):
+    def __init__(self, monitor, name, edges, command):
+        super().__init__()
+        self.name, self.command, self.timer = name, command, None
+        GtkLayerShell.init_for_window(self)
+        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_monitor(self, monitor)
+        GtkLayerShell.set_exclusive_zone(self, -1)
+        GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.NONE)
+        GtkLayerShell.set_namespace(self, "gatherd-hot-corner")
+        for edge in edges:
+            GtkLayerShell.set_anchor(self, edge, True)
+        self.set_size_request(SIZE, SIZE)
+        visual = self.get_screen().get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+        self.set_app_paintable(True)
+        self.connect("draw", self.on_draw)
+        self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.connect("enter-notify-event", self.on_enter)
+        self.connect("leave-notify-event", self.on_leave)
+        self.show_all()
+
+    def on_draw(self, _widget, cr):
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.set_operator(0)  # cairo.OPERATOR_CLEAR, without importing cairo
+        cr.paint()
+        return True
+
+    def on_enter(self, *_):
+        self.cancel()
+        self.timer = GLib.timeout_add(DWELL_MS, self.on_dwell)
+
+    def on_leave(self, *_):
+        self.cancel()
+
+    def on_dwell(self):
+        self.timer = None
+        fire(self.name, self.command)
+        return GLib.SOURCE_REMOVE
+
+    def cancel(self):
+        if self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+
+
+windows = {}
+
+
+def add_monitor(monitor):
+    windows[monitor] = [
+        Corner(monitor, name, edges, command) for name, (edges, command) in CORNERS.items()
+    ]
+
+
+def remove_monitor(monitor):
+    for w in windows.pop(monitor, []):
+        w.destroy()
+
+
+def main():
+    if not GtkLayerShell.is_supported():
+        print("gatherd-hot-corners: compositor has no layer-shell", file=sys.stderr)
+        return 1
+    display = Gdk.Display.get_default()
+    for i in range(display.get_n_monitors()):
+        add_monitor(display.get_monitor(i))
+    display.connect("monitor-added", lambda _d, m: add_monitor(m))
+    display.connect("monitor-removed", lambda _d, m: remove_monitor(m))
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

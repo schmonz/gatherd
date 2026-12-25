@@ -1,0 +1,18 @@
+#!/bin/sh
+# gatherd-sleep-display — lock the session, then turn the outputs off until the
+# next input. The lower-right hot corner runs this (gatherd-hot-corners).
+#
+# Locks first: a dark screen that is not locked is one mouse-wiggle from an
+# open session.
+#
+# sway does not power an output back on when input arrives (measured
+# 2026-12-24 on sway 1.12: after `swaymsg 'output * dpms off'`, moving the
+# mouse left the screen dark until `dpms on`), so a one-shot swayidle does it:
+# off after a second of stillness, back on at the first input, and then it
+# kills itself. $PPID inside a swayidle command is that
+# swayidle (measured 2026-12-24: the pid it echoed was the pid `&` gave).
+gtklock -d >/dev/null 2>&1
+# shellcheck disable=SC2016 # $PPID must expand in swayidle's shell, not here
+swayidle -w \
+    timeout 1 'swaymsg "output * dpms off"' \
+    resume 'swaymsg "output * dpms on"; kill $PPID' >/dev/null 2>&1 &

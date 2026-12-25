@@ -36,6 +36,9 @@ BUILD = ['aur', 'build', '--database', DB, '--no-confirm', '--syncdeps',
          '--cleanbuild', '--margs', '--skippgpcheck']
 # Overridable only so tests can reach the timeout and stay out of /etc.
 LIMIT = float(os.environ.get('GUEST_BUILD_LIMIT', 45 * 60))
+# A login shell would add these, and this is not run from one. pod2man, which
+# fprintd-clients-git needs, is only there. gatherd's playbooks do the same.
+os.environ['PATH'] += ':/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl'
 ETC = Path(os.environ.get('GUEST_BUILD_ETC', '/etc'))
 
 

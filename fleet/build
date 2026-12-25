@@ -41,7 +41,7 @@ push_published() { # only what the manifest names, not older versions
 }
 
 tidy() {
-    rm -rf "$RUN/disk.qcow2" "$RUN/outgoing" "$RUN/incoming" "$RUN/key" "$RUN/key.pub"
+    rm -rf "$RUN/disk.qcow2" "$RUN/seed" "$RUN/seed.iso" "$RUN/outgoing" "$RUN/incoming" "$RUN/key" "$RUN/key.pub"
     find "$DIR/runs" -mindepth 1 -maxdepth 1 -type d | sort | head -n "-$KEEP_RUNS" |
         while IFS= read -r old; do rm -rf "$old"; done
 }
@@ -104,7 +104,7 @@ main() {
     # A cache is only worth keeping if it goes out of date gracefully, so drop
     # what is no longer installed, and the fleet's own packages.
     # shellcheck disable=SC2016 # expands in the VM
-    if vm_ssh root 'cd /var/cache/pacman/pkg && for f in /fleet/repo/*.zst; do rm -f "${f##*/}"; done; pacman -Sc --noconfirm >/dev/null' &&
+    if vm_ssh root 'cd /var/cache/pacman/pkg && rm -rf download-* && for f in /fleet/repo/*.zst; do rm -f "${f##*/}"; done; pacman -Sc --noconfirm >/dev/null' &&
         rm -rf "$DIR/pkgcache.new" &&
         vm_pull root:/var/cache/pacman/pkg/ "$DIR/pkgcache.new/"; then
         rm -rf "$DIR/pkgcache" && mv "$DIR/pkgcache.new" "$DIR/pkgcache"

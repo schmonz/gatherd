@@ -32,7 +32,7 @@ cp "$REPO/fleet/build" "$WORK/origin/fleet/build" 2>/dev/null
 cat > "$WORK/origin/fleet/vm.sh" <<'LIB'
 say() { echo "$*" >> "$CALLS"; }
 vm_fetch_image() { say fetch_image; echo "$1/image.qcow2"; }
-vm_start() { say "start $1 $2"; : > "$2/disk.qcow2"; : > "$2/console.1.log"; [ ! -e "$STUB/no-boot" ]; }
+vm_start() { say "start $1 $2"; : > "$2/disk.qcow2"; : > "$2/seed.iso"; mkdir "$2/seed"; : > "$2/console.1.log"; [ ! -e "$STUB/no-boot" ]; }
 vm_update() { say update; }
 vm_ssh() { say "ssh $*"; case "$*" in *guest-build*) [ ! -e "$STUB/guest-dies" ] ;; esac; }
 vm_push() { say "push $1 $2"; }
@@ -64,6 +64,8 @@ refute "the signing key is never offered to the VM" grep -qE '^(push|ssh).*gnupg
 refute "nor is the whole fleet directory" grep -qE "^push $GATHERD_FLEET_DIR/? " "$CALLS"
 run=$(find "$GATHERD_FLEET_DIR/runs" -mindepth 1 -maxdepth 1)
 refute "the disk image is not kept" test -e "$run/disk.qcow2"
+eq "nor anything else that only the VM needed" "console.1.log logs previous.json" \
+    "$(find "$run" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//' | sed 's/ logs$/ logs previous.json/')"
 assert "the console is" test -e "$run/console.1.log"
 assert "and so are the build logs" test -e "$run/logs/zoom.log"
 

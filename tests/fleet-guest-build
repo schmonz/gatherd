@@ -74,7 +74,7 @@ esac
 from stublib import *
 v, a = sys.argv[1], sys.argv[2:]
 if v == 'sync':
-    n = a[-1]; log('sync', n)
+    n = a[-1]; log('sync', n); log('PATH', os.environ['PATH'])
     if not (S/'aur'/n).exists(): sys.exit(1)
     want = (S/'aur'/n).read_text()
     have = entries().get(n, {}).get('VERSION', '')
@@ -219,6 +219,8 @@ check('each is installed before the next is built, in list order',
       [line.split()[0] + ' ' + line.split()[-1] for line in order[1:]] ==
       ['sync one', 'pacman one', 'sync two', 'sync three', 'pacman three',
        'build 1-1', 'pacman vend'], order)
+check('builds can find the tools Perl keeps to itself',
+      any(line.startswith('PATH') and '/usr/bin/core_perl' in line for line in w.log))
 conf = ''.join(p.read_text() for p in (w.dir / 'etc').rglob('*.conf'))
 check('debug packages are turned off', '!debug' in conf, conf)
 

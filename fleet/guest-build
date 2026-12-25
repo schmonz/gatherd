@@ -122,8 +122,20 @@ class Fleet:
         install_text(f'\n[{DB}]\nSigLevel = Optional TrustAll\n'
                      f'Server = file://{self.repo}\n', ETC / 'pacman.conf')
         must(['sudo', 'pacman', '-Sy'], self.main_log)
-        must(['sudo', 'pacman', '-S', '--noconfirm', '--needed', *official],
-             self.main_log)
+        must(['sudo', 'pacman', '-S', '--noconfirm', '--needed',
+              *self.available(official)], self.main_log)
+
+    def available(self, official):
+        """Drop what only EndeavourOS's own repository has, yay for one.
+
+        A package that needs one of these to build fails by name later on.
+        """
+        asked = subprocess.run(['pacman', '-Sp', *official], capture_output=True,
+                               text=True, env={**os.environ, 'LC_ALL': 'C'})
+        absent = set(re.findall(r'^error: target not found: (\S+)', asked.stderr, re.M))
+        if absent:
+            print('not in Arch, skipped:', *sorted(absent), flush=True)
+        return [name for name in official if name not in absent]
 
     def bootstrap(self, database):
         """aurutils comes first and by hand: everything below needs it."""

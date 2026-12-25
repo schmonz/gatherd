@@ -66,7 +66,8 @@ STUBS = {
 echo "pacman $*" >> "$STUB/log"
 case "$1" in
 -Q) echo "$2 $(cat "$STUB/installed-$2")" ;;
--S) for p; do [ ! -e "$STUB/noinstall/$p" ] || exit 1; done ;;
+-Sp) rc=0; for p; do [ ! -e "$STUB/missing/$p" ] || { echo "error: target not found: $p" >&2; rc=1; }; done; exit $rc ;;
+-S) for p; do [ ! -e "$STUB/missing/$p" ] || exit 1; done; for p; do [ ! -e "$STUB/noinstall/$p" ] || exit 1; done ;;
 esac
 ''',
     'aur': '''#!/usr/bin/env python3
@@ -122,7 +123,7 @@ class World:
 
     def __init__(self, **aur):
         self.dir = Path(tempfile.mkdtemp())
-        for d in ('bin', 'aur', 'fail', 'slow', 'noinstall', 'findings', 'repo',
+        for d in ('bin', 'aur', 'fail', 'slow', 'noinstall', 'missing', 'findings', 'repo',
                   'src/scripts', 'src/packaging/vend', 'src/packaging/aurutils',
                   'src/group_vars/all', 'etc'):
             (self.dir / d).mkdir(parents=True)
@@ -152,7 +153,7 @@ class World:
         body = '\n'.join(lines)
         self.script(self.dir / 'src/scripts/gatherd-check-fleet-packages',
                     '#!/bin/sh\ncase "$1" in\n--list) cat <<X\n' + body +
-                    '\nX\n;;\n--official) echo official-one ;;\nesac\n')
+                    '\nX\n;;\n--official) echo eos-only; echo official-one ;;\nesac\n')
 
     def offer(self, **aur):
         for name, version in aur.items():
@@ -220,6 +221,14 @@ check('each is installed before the next is built, in list order',
        'build 1-1', 'pacman vend'], order)
 conf = ''.join(p.read_text() for p in (w.dir / 'etc').rglob('*.conf'))
 check('debug packages are turned off', '!debug' in conf, conf)
+
+w.mark('missing', 'eos-only')
+w.night()
+check("an official package Arch does not have is skipped", w.run.returncode == 0 and
+      any(line.endswith('--needed official-one') for line in w.log), w.run.stderr[-500:])
+check('and said so', 'eos-only' in w.run.stdout, w.run.stdout)
+(w.dir / 'missing/official-one').write_text('')
+(w.dir / 'missing/eos-only').write_text('')
 
 # 2. The second night builds nothing new.
 (w.dir / 'fail/two').unlink()

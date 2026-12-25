@@ -1,0 +1,48 @@
+#!/bin/bash
+# Make this machine the fleet builder. Safe to run again.
+#
+# Needs KVM, QEMU, genisoimage, rsync, jq, gpg and bsdtar already installed; it
+# says which are missing rather than installing them.
+#
+# Usage: fleet/install [git url]
+set -eu
+
+DIR="$HOME/.local/share/gatherd-fleet"
+URL="${1:-https://github.com/schmonz/gatherd.git}"
+KEY_NAME="gatherd fleet builder"
+
+missing=
+for tool in qemu-system-x86_64 qemu-img genisoimage rsync jq gpg bsdtar git curl flock python3; do
+    command -v "$tool" >/dev/null || missing="$missing $tool"
+done
+[ -z "$missing" ] || { echo "install these first:$missing" >&2; exit 1; }
+[ -w /dev/kvm ] || { echo "/dev/kvm is not usable by $USER" >&2; exit 1; }
+
+mkdir -p "$DIR"/{images,runs,pkgcache,repo/x86_64}
+mkdir -p -m 700 "$DIR/gnupg"
+[ -d "$DIR/src/.git" ] || git clone "$URL" "$DIR/src"
+
+# No passphrase, because the timer signs with nobody there to type one. Whoever
+# can read this directory can sign packages every gatherd machine will accept.
+if [ -z "$(gpg --homedir "$DIR/gnupg" --batch --list-secret-keys --with-colons)" ]; then
+    gpg --homedir "$DIR/gnupg" --batch --passphrase '' \
+        --quick-generate-key "$KEY_NAME" ed25519 sign never
+fi
+gpg --homedir "$DIR/gnupg" --batch --yes --armor \
+    --output "$DIR/gatherd-fleet.asc" --export "$KEY_NAME"
+
+systemctl --user link "$DIR/src/fleet/gatherd-fleet.service" "$DIR/src/fleet/gatherd-fleet.timer"
+systemctl --user enable --now gatherd-fleet.timer
+
+cat <<DONE
+
+The builder runs at 03:00. To run it now:
+  systemctl --user start --no-block gatherd-fleet.service
+  journalctl --user -fu gatherd-fleet.service
+
+Commit this public key to the repo as files/gatherd-fleet.asc:
+  $DIR/gatherd-fleet.asc
+
+Without this, the timer only runs while you are logged in:
+  sudo loginctl enable-linger $USER
+DONE

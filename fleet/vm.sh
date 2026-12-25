@@ -3,6 +3,7 @@
 #
 #   image=$(vm_fetch_image <dir>)    newest Arch cloud image, checksum verified
 #   vm_start <image> <run-dir>       boot a fresh overlay; 0 once SSH answers
+#   vm_update                        full upgrade, plus what building needs
 #   vm_ssh <root|builder> <command>  run a command; never reads stdin
 #   vm_push <src> <user>:<dest>      rsync -a in
 #   vm_pull <user>:<src> <dest>      rsync -a out
@@ -68,6 +69,11 @@ vm_fetch_image() {
     fi
     _vm_say "cannot get an image, and there is no earlier one"
     return 1
+}
+
+vm_update() {
+    # rsync among them: the image has none, and vm_push and vm_pull need it.
+    vm_ssh root pacman -Syu --noconfirm --needed base-devel git python-yaml rsync >/dev/null
 }
 
 _vm_ssh_options() {

@@ -120,6 +120,7 @@ if [ "${GATHERD_FLEET_LIVE:-}" = 1 ]; then
         vm_start "$image" "$3" || exit 11
         [ "$(vm_ssh builder id -un)" = builder ] || exit 12
         vm_ssh builder sudo -n true || exit 13
+        vm_update || exit 17
         vm_push "$4" builder:blob && vm_pull builder:blob "$4.back" || exit 14
         cmp "$4" "$4.back" || exit 15
         echo "$VM_PID" > "$4.pid"

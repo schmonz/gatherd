@@ -1,0 +1,109 @@
+#!/bin/bash
+# Tests for fleet/build: that it does things in the right order, and stops
+# before publishing whenever something went wrong.
+#
+# The real script runs out of a real git clone, as it does on the builder. The
+# origin it clones carries stubs in place of the VM library, guest-build and
+# publish, each of which records that it was called.
+#
+# Usage: tests/fleet-build
+
+set -u
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+PASS=0
+FAIL=0
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+export GATHERD_FLEET_DIR="$WORK/fleet" CALLS="$WORK/calls" STUB="$WORK/stub"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t \
+    GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+
+ok()     { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+bad()    { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; }
+assert() { _d=$1; shift; if "$@"; then ok "$_d"; else bad "$_d"; fi; }
+refute() { _d=$1; shift; if "$@"; then bad "$_d"; else ok "$_d"; fi; }
+eq()     { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$2' got '$3')"; fi; }
+called() { grep -q "^$1" "$CALLS"; }
+
+mkdir -p "$WORK/origin/fleet" "$STUB" \
+    "$GATHERD_FLEET_DIR"/{images,runs,pkgcache,repo/x86_64,gnupg}
+cp "$REPO/fleet/build" "$WORK/origin/fleet/build" 2>/dev/null
+cat > "$WORK/origin/fleet/vm.sh" <<'LIB'
+say() { echo "$*" >> "$CALLS"; }
+vm_fetch_image() { say fetch_image; echo "$1/image.qcow2"; }
+vm_start() { say "start $1 $2"; : > "$2/disk.qcow2"; : > "$2/console.1.log"; [ ! -e "$STUB/no-boot" ]; }
+vm_update() { say update; }
+vm_ssh() { say "ssh $*"; case "$*" in *guest-build*) [ ! -e "$STUB/guest-dies" ] ;; esac; }
+vm_push() { say "push $1 $2"; }
+vm_pull() { say "pull $1 $2"; mkdir -p "$2"; : > "$2/results.json"; : > "$2/zoom.log"; }
+vm_stop() { say stop; }
+trap 'say trapped' EXIT
+LIB
+cat > "$WORK/origin/fleet/publish" <<'STUBP'
+#!/bin/sh
+echo "publish $*" >> "$CALLS"
+STUBP
+chmod +x "$WORK/origin/fleet/"*
+(cd "$WORK/origin" && git init -q -b main && git add -A && git commit -qm one)
+git clone -q "$WORK/origin" "$GATHERD_FLEET_DIR/src"
+
+# /tmp is often small, and only one case here is about that.
+export FLEET_MIN_FREE_GB=0
+night() { : > "$CALLS"; "$GATHERD_FLEET_DIR/src/fleet/build" > "$WORK/out" 2>&1; }
+
+# 1. An ordinary night.
+night; rc=$?
+eq "an ordinary run succeeds" 0 "$rc"
+[ "$rc" = 0 ] || cat "$WORK/out"
+eq "in order" "fetch_image start update guest stop publish" \
+    "$(sed -n -e 's/^\(fetch_image\|start\|update\|stop\|publish\).*/\1/p' -e 's/^ssh.*guest-build.*/guest/p' "$CALLS" | tr '\n' ' ' | sed 's/ $//')"
+assert "publishing says which commit was built" \
+    grep -q "^publish .*--head $(git -C "$WORK/origin" rev-parse HEAD)" "$CALLS"
+refute "the signing key is never offered to the VM" grep -qE '^(push|ssh).*gnupg' "$CALLS"
+refute "nor is the whole fleet directory" grep -qE "^push $GATHERD_FLEET_DIR/? " "$CALLS"
+run=$(find "$GATHERD_FLEET_DIR/runs" -mindepth 1 -maxdepth 1)
+refute "the disk image is not kept" test -e "$run/disk.qcow2"
+assert "the console is" test -e "$run/console.1.log"
+assert "and so are the build logs" test -e "$run/logs/zoom.log"
+
+# 2. The builder follows main, starting with the run that notices.
+sed -i 's/^vm_update() {/vm_update() { say new-library;/' "$WORK/origin/fleet/vm.sh"
+# shellcheck disable=SC2016
+sed -i 's/^main() {/main() {\n    echo new-build >> "$CALLS"/' "$WORK/origin/fleet/build"
+(cd "$WORK/origin" && git commit -qam two)
+night
+assert "a pushed change is used at once" called new-library
+assert "including one to the build script itself" called new-build
+eq "and the run still happens once" 1 "$(grep -c '^publish' "$CALLS")"
+
+# 3. Another run is going.
+exec 8> "$GATHERD_FLEET_DIR/lock"; flock 8
+night; eq "a second run at the same time exits 0" 0 "$?"
+refute "without doing anything" grep -qvE '^new-build$' "$CALLS"
+assert "and says why" grep -q 'already running' "$WORK/out"
+flock -u 8; exec 8>&-
+
+# 4. Things that go wrong.
+touch "$STUB/no-boot"; night; refute "no VM: the run fails" test $? -eq 0
+refute "and nothing is published" called publish
+rm "$STUB/no-boot"; touch "$STUB/guest-dies"; night; refute "the guest dies: the run fails" test $? -eq 0
+refute "and nothing is published" called publish
+assert "the VM is still cleaned up" grep -qE '^(stop|trapped)' "$CALLS"
+rm "$STUB/guest-dies"
+FLEET_MIN_FREE_GB=99999999 night; refute "too little disk: the run fails" test $? -eq 0
+refute "before downloading anything" called fetch_image
+assert "and says why" grep -q 'free' "$WORK/out"
+mv "$WORK/origin" "$WORK/gone"; night; refute "an unreachable origin fails the run" test $? -eq 0
+refute "rather than publishing an old commit as new" called publish
+mv "$WORK/gone" "$WORK/origin"
+
+# 5. Old runs go.
+rm -rf "$GATHERD_FLEET_DIR/runs"/*
+for i in 1 2 3 4 5 6 7; do mkdir "$GATHERD_FLEET_DIR/runs/2020010$i-000000"; done
+night
+eq "seven runs are kept" 7 "$(find "$GATHERD_FLEET_DIR/runs" -mindepth 1 -maxdepth 1 | wc -l)"
+refute "and the oldest is the one that went" test -e "$GATHERD_FLEET_DIR/runs/20200101-000000"
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -1,0 +1,122 @@
+#!/bin/bash
+# Build, sign and publish every AUR and vendored package gatherd installs.
+#
+# Runs nightly on pet-power-plant (gatherd-fleet.timer), and by hand whenever.
+# The building happens in a throwaway VM; see fleet/guest-build. This side only
+# carries files in and out, and is the only side that can sign.
+#
+# Everything lives in $GATHERD_FLEET_DIR, which fleet/install creates:
+#   src/       the gatherd checkout this script runs from
+#   images/    Arch's cloud image
+#   pkgcache/  official packages, so each night downloads only what changed
+#   runs/      logs and consoles, one directory a run
+#   repo/      what is published
+#   gnupg/     the signing key, which never goes near the VM
+#
+# Usage: fleet/build [--ref <git ref>]    (default origin/main)
+set -u
+
+DIR="${GATHERD_FLEET_DIR:-$HOME/.local/share/gatherd-fleet}"
+SRC="$DIR/src"
+REPO="$DIR/repo/x86_64"
+KEEP_RUNS=7
+
+say() { printf 'fleet: %s\n' "$*"; }
+die() { say "$*" >&2; exit 1; }
+
+previous_manifest() { # the published manifest as plain JSON, if there is one
+    [ -f "$REPO/manifest.asc" ] || return 0
+    gpg --homedir "$DIR/gnupg" --batch --quiet --output "$1" \
+        --decrypt "$REPO/manifest.asc" 2>/dev/null ||
+        die "$REPO/manifest.asc does not verify; look at it before going on"
+}
+
+push_published() { # only what the manifest names, not older versions
+    local name
+    mkdir "$RUN/outgoing"
+    while IFS= read -r name; do
+        ln "$REPO/$name" "$RUN/outgoing/$name" || return 1
+    done < <(jq -r '.packages[].filename' "$RUN/previous.json")
+    vm_push "$RUN/outgoing/" builder:/fleet/repo/
+}
+
+tidy() {
+    rm -rf "$RUN/disk.qcow2" "$RUN/outgoing" "$RUN/incoming" "$RUN/key" "$RUN/key.pub"
+    find "$DIR/runs" -mindepth 1 -maxdepth 1 -type d | sort | head -n "-$KEEP_RUNS" |
+        while IFS= read -r old; do rm -rf "$old"; done
+}
+
+main() {
+    local ref=origin/main free image guest
+    [ "${1:-}" = --ref ] && ref=$2
+
+    if [ -z "${FLEET_UPDATED:-}" ]; then
+        exec 9> "$DIR/lock"
+        flock -n 9 || { say "another run is already running; leaving it to finish"; exit 0; }
+        git -C "$SRC" fetch -q origin || die "cannot fetch gatherd"
+        git -C "$SRC" checkout -q --detach "$ref" || die "cannot check out $ref"
+        # Start over, so that the script, the library and publish are all from
+        # the commit being built. The lock is held open across this.
+        FLEET_UPDATED=1 exec "$SRC/fleet/build" "$@"
+    fi
+
+    free=$(df --output=avail -B1G "$DIR" | tail -n 1)
+    [ "$free" -ge "${FLEET_MIN_FREE_GB:-40}" ] ||
+        die "only $((free))G free under $DIR; not starting"
+
+    RUN=$(mktemp -d "$DIR/runs/$(date +%Y%m%d-%H%M%S)-XXXX") || die "cannot create a run directory"
+    # shellcheck source=fleet/vm.sh
+    . "$SRC/fleet/vm.sh"
+
+    say "building $(git -C "$SRC" rev-parse --short HEAD) in $RUN"
+    image=$(vm_fetch_image "$DIR/images") || die "no VM image"
+    previous_manifest "$RUN/previous.json"
+    if ! vm_start "$image" "$RUN"; then
+        tidy
+        die "the VM did not start"
+    fi
+
+    guest="/fleet/src/fleet/guest-build --src /fleet/src --repo /fleet/repo"
+    if ! vm_ssh root install -d -o builder /fleet /fleet/src /fleet/repo ||
+        ! vm_update ||
+        ! vm_push "$DIR/pkgcache/" root:/var/cache/pacman/pkg/ ||
+        ! vm_push "$SRC/" builder:/fleet/src/; then
+        die "cannot prepare the VM"
+    fi
+    if [ -f "$RUN/previous.json" ]; then
+        if ! push_published || ! vm_push "$RUN/previous.json" builder:/fleet/previous.json; then
+            die "cannot send the published packages"
+        fi
+        guest="$guest --previous /fleet/previous.json"
+    fi
+
+    vm_ssh builder "$guest"
+    status=$?
+    # Logs first: they are most wanted when the build did not finish.
+    vm_pull builder:/fleet/repo/ "$RUN/incoming/" || die "cannot fetch the results"
+    mkdir "$RUN/logs"
+    find "$RUN/incoming" -maxdepth 1 -type f -name '*.log' -exec mv -t "$RUN/logs" {} +
+    if [ "$status" -ne 0 ]; then
+        tidy
+        die "the build in the VM did not finish; see $RUN/logs"
+    fi
+
+    # A cache is only worth keeping if it goes out of date gracefully, so drop
+    # what is no longer installed, and the fleet's own packages.
+    # shellcheck disable=SC2016 # expands in the VM
+    if vm_ssh root 'cd /var/cache/pacman/pkg && for f in /fleet/repo/*.zst; do rm -f "${f##*/}"; done; pacman -Sc --noconfirm >/dev/null' &&
+        rm -rf "$DIR/pkgcache.new" &&
+        vm_pull root:/var/cache/pacman/pkg/ "$DIR/pkgcache.new/"; then
+        rm -rf "$DIR/pkgcache" && mv "$DIR/pkgcache.new" "$DIR/pkgcache"
+    fi
+    vm_stop
+
+    "$SRC/fleet/publish" --incoming "$RUN/incoming" --repo "$REPO" \
+        --gnupg "$DIR/gnupg" --head "$(git -C "$SRC" rev-parse HEAD)"
+    status=$?
+    tidy
+    return "$status"
+}
+
+# On one line, so that bash has read all of it before git replaces this file.
+main "$@"; exit $?

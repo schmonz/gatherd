@@ -42,6 +42,10 @@ Run on pet-power-plant from this branch, before merging, in a scratch directory 
 - Disk: 2.5G published, 1.4G package cache, 4.4G in all.
 - Five live boots in a row, and all four trial runs, answered on the first attempt. The boot hang has not recurred, so it is still unexplained.
 
+## First real run, 2026-12-25
+
+Installed from `main` at a8b6786 and started through the systemd unit: 33m12s, 1h27m CPU, 22.1G peak, 44 of 44 published, manifest signature good. 2.5G published. Slower than the trial's 22m; the unit runs at low CPU and disk priority.
+
 ## Changed after the final review
 
 - One bad package is set aside at stage `publish` and keeps its last version. Only unusable results or the loss of over a quarter of the fleet refuse a whole run.

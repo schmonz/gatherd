@@ -208,6 +208,7 @@ rest_packages:
   - etckeeper
   - git
   - git-delta
+  - myrepos
   # bluetooth
   - blueman
   # networking

@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Fail if a playbook builds a package the fleet builder does not.
+
+The builder (fleet/build) works down one list: every aur_*_packages var in
+group_vars/all/main.yml, in file order, then the vendored ones. Order matters.
+Each package is installed before the next is built, so a package goes after
+whatever it needs.
+
+Hardware-gated tasks name their packages inline, so nothing but this gate keeps
+those names and the list together. Their conditions are ignored here: the
+builder serves every machine, whatever its hardware.
+
+The playbook walk is gatherd-check-aur-deps', reached through
+gatherd-assert-packages-declared, which already reuses it.
+
+Usage: gatherd-check-fleet-packages [--list|--official] [repo-root]
+       (default)    exit 0 clean, 1 on violations
+       --list       print `aur <name>` or `vendored <name>`, in build order
+       --official   print every package installed from the official repos
+       exit 2 if it could not be run
+"""
+import importlib.util
+import platform
+import sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+VENDORED_VARS = ('vendored_packages', 'vendored_slow_packages')
+# The guest builds aurutils first, with makepkg, because everything else needs
+# it. It is not in any list, and must not be mistaken for an official package.
+BOOTSTRAPPED = {'aurutils'}
+
+
+class CannotRun(Exception):
+    pass
+
+
+def sibling(name):
+    path = Path(__file__).resolve().parent / name
+    module_name = name.replace('-', '_')
+    spec = importlib.util.spec_from_file_location(
+        module_name, path, loader=SourceFileLoader(module_name, str(path)))
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except OSError as failure:
+        raise CannotRun(f'cannot import {path}: {failure}') from failure
+    return module
+
+
+def fleet_list(gv):
+    """[(kind, name)] in build order, without repeats."""
+    out = []
+    for var, names in gv.items():
+        if var.startswith('aur_') and var.endswith('_packages'):
+            out += [('aur', name) for name in names or []]
+    for var in VENDORED_VARS:
+        out += [('vendored', name) for name in gv.get(var) or []]
+    return list(dict.fromkeys(out))
+
+
+def walk(root):
+    """Return (group_vars, events) for every playbook a machine runs."""
+    declared = sibling('gatherd-assert-packages-declared')
+    walker = declared.aur_deps_module()
+    try:
+        gv = walker.load(root / 'group_vars/all/main.yml')
+        if not isinstance(gv, dict):
+            raise CannotRun(f'{root}/group_vars/all/main.yml holds no variables')
+        walker.names_from = declared.strict_names_from(gv)
+        events, seen = [], set()
+        for entry in walker.ENTRY_POINTS:
+            walker.visit(root, root / entry, gv, platform.machine(),
+                         frozenset(), seen, events)
+        for path in walker.unreachable(root, seen):
+            events.append(('unreadable',
+                           f'{path}: builds a package, but no playbook reaches it'))
+    except (walker.CannotRun, OSError) as failure:
+        raise CannotRun(str(failure)) from failure
+    return gv, events
+
+
+def check(gv, events):
+    listed = set(fleet_list(gv))
+    problems = [event[1] for event in events if event[0] == 'unreadable']
+    for event in events:
+        if event[0] not in ('build', 'vendored'):
+            continue
+        kind = 'aur' if event[0] == 'build' else 'vendored'
+        where, task, targets, _ = event[1]
+        problems += [f'{where}: {task}: builds {name}, which is in no '
+                     f'{"aur_*" if kind == "aur" else "vendored*"}_packages var'
+                     for name in targets if (kind, name) not in listed]
+    if problems:
+        print('The fleet builder would not build everything the playbooks do. Add\n'
+              'each package to a var in group_vars/all/main.yml, after anything it\n'
+              'needs:\n')
+        for problem in problems:
+            print(f'  {problem}')
+        return 1
+    print(f'{len(listed)} package(s) on the fleet builder\'s list; '
+          'every playbook build is among them.')
+    return 0
+
+
+def official(gv, events):
+    built = {name for _, name in fleet_list(gv)} | BOOTSTRAPPED
+    names = set()
+    for event in events:
+        if event[0] != 'install':
+            continue
+        if event[1].unreadable:
+            raise CannotRun(f'cannot tell which packages '
+                            f'`{event[1].unreadable[0]}` names')
+        names |= event[1]
+    return sorted(names - built)
+
+
+def main():
+    args = sys.argv[1:]
+    mode = args.pop(0) if args and args[0].startswith('-') else None
+    if mode not in (None, '--list', '--official') or len(args) > 1:
+        raise CannotRun('usage: gatherd-check-fleet-packages '
+                        '[--list|--official] [repo-root]')
+    root = Path(args[0] if args else '.').resolve()
+    gv, events = walk(root)
+    if mode == '--list':
+        for kind, name in fleet_list(gv):
+            print(kind, name)
+        return 0
+    if mode == '--official':
+        print(*official(gv, events), sep='\n')
+        return 0
+    return check(gv, events)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except CannotRun as failure:
+        print(f'gatherd-check-fleet-packages: {failure}', file=sys.stderr)
+        sys.exit(2)

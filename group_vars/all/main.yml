@@ -410,6 +410,26 @@ vendored_slow_packages:
   - ti-tools
   - 8xvtopy
 
+# Hardware-gated. The tasks under roles/hardware, roles/aur/tasks/slow.yml and
+# site-async.yml still name these one at a time, because each is installed
+# before the next is built. They are listed here, in that order, for the fleet
+# builder; gatherd-check-fleet-packages keeps the two together.
+aur_ambient_light_packages:
+  - libmodule
+  - clightd
+  - clight
+aur_applesmc_packages:
+  - mbpfan
+aur_thinkpad_packages:
+  - thinkfan
+aur_facetimehd_packages:
+  - facetimehd-firmware
+  - facetimehd-dkms
+aur_fingerprint_packages:
+  - fprintd-clients-git
+  - open-fprintd
+  - python-validity
+
 # The TI calculator link libraries, for titools (packaging/titools). Three
 # lists because they are three rounds: aur sync installs nothing between the
 # packages of one batch, and libticalcs needs libtifiles, which needs

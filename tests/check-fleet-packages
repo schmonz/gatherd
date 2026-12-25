@@ -1,0 +1,110 @@
+#!/bin/sh
+# Unit tests for gatherd-check-fleet-packages.
+#
+# The gate says the fleet builder's list covers every package a playbook builds.
+# The cases that matter are a build the list does not have, a build that cannot
+# be read, and the order of the list, since the guest builds straight down it.
+#
+# Usage: tests/check-fleet-packages
+
+set -eu
+
+TESTSDIR="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$TESTSDIR/.." && pwd)"
+GATE="$REPO/scripts/gatherd-check-fleet-packages"
+PASS=0
+FAIL=0
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/group_vars/all"
+
+ok()  { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; }
+
+rc() {
+    _d=$1; _want=$2; shift 2
+    if "$GATE" "$@" >"$WORK/out" 2>&1; then _got=0; else _got=$?; fi
+    if [ "$_got" = "$_want" ]; then ok "$_d"; else bad "$_d (want rc=$_want got rc=$_got)"; cat "$WORK/out"; fi
+}
+says()   { if grep -qxF -- "$2" "$WORK/out"; then ok "$1"; else bad "$1 (no line '$2')"; fi; }
+names()  { if grep -qF -- "$2" "$WORK/out"; then ok "$1"; else bad "$1 (no '$2')"; cat "$WORK/out"; fi; }
+lacks()  { if grep -qxF -- "$2" "$WORK/out"; then bad "$1 (has '$2')"; else ok "$1"; fi; }
+before() {
+    _a=$(grep -nxF -- "$2" "$WORK/out" | cut -d: -f1)
+    _b=$(grep -nxF -- "$3" "$WORK/out" | cut -d: -f1)
+    if [ -n "$_a" ] && [ -n "$_b" ] && [ "$_a" -lt "$_b" ]; then ok "$1"; else bad "$1 ('$2' at ${_a:-none}, '$3' at ${_b:-none})"; fi
+}
+
+# A fixture playbook with one play and the tasks on stdin.
+fixture() {
+    cat > "$WORK/group_vars/all/main.yml" <<'VARS'
+rest_packages: [btop]
+aur_packages: [listed-pkg]
+vendored_packages: [listed-vendored]
+vendored_slow_packages: []
+VARS
+    printf -- '---\n[]\n' > "$WORK/site-core.yml"
+    { printf -- '---\n- hosts: localhost\n  tasks:\n'; cat; } > "$WORK/site-async.yml"
+}
+
+rc "the real tree exits 0" 0 "$REPO"
+
+rc "--list exits 0" 0 --list "$REPO"
+before "the fingerprint client comes before its daemon" 'aur fprintd-clients-git' 'aur open-fprintd'
+before "and the daemon before the driver"               'aur open-fprintd' 'aur python-validity'
+before "a vendored package comes after what it links"   'aur libticalcs' 'vendored titools'
+says   "hardware-gated packages are listed"             'aur thinkfan'
+lacks  "aurutils is left to the guest's bootstrap"      'vendored aurutils'
+if [ -z "$(sort "$WORK/out" | uniq -d)" ]; then ok "nothing is listed twice"; else bad "nothing is listed twice"; fi
+
+rc "--official exits 0" 0 --official "$REPO"
+says  "an inline prerequisite is official"           python-dbus
+says  "a hardware-gated driver is official"          broadcom-wl-dkms
+lacks "a package only ever removed is not"           firefox
+lacks "an AUR package is not"                        mbpfan
+
+fixture <<'TASKS'
+    - name: Build what is listed
+      ansible.builtin.command: "{{ aur_sync_command }} listed-pkg"
+    - name: Build a vendored one
+      ansible.builtin.command: "{{ aur_build_command }}"
+      loop: [listed-vendored]
+TASKS
+rc "a playbook building only listed packages exits 0" 0 "$WORK"
+
+fixture <<'TASKS'
+    - name: Build a stray
+      ansible.builtin.command: "{{ aur_sync_command }} stray-pkg"
+TASKS
+rc "an unlisted AUR build exits 1" 1 "$WORK"
+names "and is named" stray-pkg
+
+fixture <<'TASKS'
+    - name: Build a vendored stray
+      ansible.builtin.command: "{{ aur_build_command }}"
+      loop: [stray-vendored]
+TASKS
+rc "an unlisted vendored build exits 1" 1 "$WORK"
+names "and is named" stray-vendored
+
+fixture <<'TASKS'
+    - name: Build something unreadable
+      ansible.builtin.command: "{{ aur_sync_command }} {{ mystery }}"
+TASKS
+rc "a build that cannot be read exits 1" 1 "$WORK"
+names "and says which" 'Build something unreadable'
+
+fixture <<'TASKS'
+    - name: Install something unreadable
+      community.general.pacman:
+        name: "{{ rest_packages + mystery }}"
+TASKS
+rc "--official refuses an install it cannot read" 2 --official "$WORK"
+
+rm "$WORK/group_vars/all/main.yml"
+rc "no package lists at all exits 2" 2 "$WORK"
+rc "an unknown option exits 2" 2 --bogus "$REPO"
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

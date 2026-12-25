@@ -19,7 +19,8 @@ done
 [ -w /dev/kvm ] || { echo "/dev/kvm is not usable by $USER" >&2; exit 1; }
 
 mkdir -p "$DIR"/{images,runs,pkgcache,repo/x86_64}
-mkdir -p -m 700 "$DIR/gnupg"
+mkdir -p "$DIR/gnupg"
+chmod 700 "$DIR/gnupg"
 [ -d "$DIR/src/.git" ] || git clone "$URL" "$DIR/src"
 
 # No passphrase, because the timer signs with nobody there to type one. Whoever

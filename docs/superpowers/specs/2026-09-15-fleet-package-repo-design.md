@@ -154,7 +154,8 @@ It holds no secrets. The vault stays encrypted and its password stays memorized.
    turns itself off once nothing is missing.
 
 **This needs a browser that can handle Apple's sign-in.** Helium and Waterfox
-both come from the fleet repo, which leaves NetSurf. See §9.
+both come from the fleet repo, which leaves NetSurf, so REST installs Firefox
+first. See §9.
 
 ### 5.4 If nothing is reachable
 
@@ -196,13 +197,12 @@ Each step is useful alone and gets its own plan.
    captive portal instead of failing behind it.
 5. **Inventory and budget.**
 
-## 9. Open decision
+## 9. The browser for a stick-less sign-in
 
-**The browser for a stick-less Tailscale sign-in.** Recommended: install
-`firefox` from `[extra]`, only when REST finds the fleet repo unreachable. It
-changes nothing about Tailscale and needs no second device. The alternative is
-to open the sign-in link on a phone, which breaks travel-repave's "one machine"
-rule.
+REST installs `firefox` from `[extra]` (88 MiB), only when it finds the fleet
+repo unreachable. It changes nothing about Tailscale and needs no second device.
+Opening the sign-in link on a phone was rejected: it breaks travel-repave's "one
+machine" rule.
 
 ## 10. To measure before relying on it
 
@@ -222,6 +222,7 @@ rule.
 - 2026-12-25: the builder is a VM on pet-power-plant, not CI.
 - 2026-12-25: stick, then home network, then Tailscale after a manual sign-in.
 - 2026-12-25: gatherd does not automate joining Tailscale.
+- 2026-12-25: Firefox, not a phone, for the stick-less sign-in.
 - Splitting `async-complete` so the session starts before the slow tiers (§3.6
   of the first draft) is dropped from this spec. Revisit it if REST is still
   slow once nothing builds.

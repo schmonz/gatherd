@@ -42,6 +42,14 @@ Run on pet-power-plant from this branch, before merging, in a scratch directory 
 - Disk: 2.5G published, 1.4G package cache, 4.4G in all.
 - Five live boots in a row, and all four trial runs, answered on the first attempt. The boot hang has not recurred, so it is still unexplained.
 
+## Changed after the final review
+
+- One bad package is set aside at stage `publish` and keeps its last version. Only unusable results or the loss of over a quarter of the fleet refuse a whole run.
+- Holds are applied again after all builds, and the set that will be published is the set that is checked.
+- `retry` marks a package whose known finding no rebuild has been tried on yet.
+- A rebuild of a package with a `pkgver()` function runs that first and then builds with `--holdver`; otherwise makepkg resets `pkgrel`.
+- The aurutils in the VM is the vendored one, 20.5.8. The commands under "Measured" ran with that version.
+
 ## Review Focus
 
 1. A hostile or broken guest returns a file whose name matches an already published package but whose contents differ. The published file must not change. (Task 4)
@@ -143,7 +151,7 @@ The spec wants `tests/test` to share the VM code. That is left out here: `tests/
 
 ```json
 {"packages": [{"name": "clight", "pkgbase": "clight", "filename": "clight-4.11-1-x86_64.pkg.tar.zst",
-               "findings": [], "built_against": {}}],
+               "findings": [], "built_against": {}, "retry": false}],
  "failed": [{"pkgbase": "zoom", "stage": "build", "log": "zoom.log"}]}
 ```
 
@@ -191,7 +199,7 @@ A rebuild sets `pkgrel` to the current one plus `.1` (`1` → `1.1`, `1.1` → `
 ```json
 {"format": 1, "gatherd_head": "<sha>", "built_at": "2026-12-26T03:10:00Z",
  "packages": [{"name": "", "version": "", "pkgbase": "", "filename": "", "sha256": "", "size": 0,
-               "findings": [], "built_against": {}}],
+               "findings": [], "built_against": {}, "retry": false}],
  "failed": [{"pkgbase": "", "stage": "", "since": "2026-12-26"}]}
 ```
 

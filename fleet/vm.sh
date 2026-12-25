@@ -78,10 +78,13 @@ vm_update() {
 
 _vm_ssh_options() {
     # The guest makes its host key as it boots, so there is nothing to check it
-    # against. The connection never leaves loopback.
+    # against. The connection never leaves loopback. The keepalives end a command
+    # in a VM that has hung, but only after ten minutes, because a busy one can
+    # be slow to answer.
     printf '%s\n' -i "$VM_RUN/key" -o BatchMode=yes -o IdentitiesOnly=yes \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        -o LogLevel=ERROR -o ConnectTimeout=5
+        -o LogLevel=ERROR -o ConnectTimeout=5 \
+        -o ServerAliveInterval=30 -o ServerAliveCountMax=20
 }
 
 vm_ssh() {

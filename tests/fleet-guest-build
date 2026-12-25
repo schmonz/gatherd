@@ -54,6 +54,7 @@ def save(e):
             b = ''.join(f'%{k}%\\n{v}\\n\\n' for k, v in d.items()).encode()
             i = tarfile.TarInfo(f"{d['NAME']}-{d['VERSION']}/desc"); i.size = len(b)
             t.addfile(i, io.BytesIO(b))
+def d_ver(n): return (S/'inst'/n).read_text()
 def add(name, version, base=None):
     f = f'{name}-{version}-x86_64.pkg.tar.zst'
     if not (R / f).exists(): (R / f).write_text(f)
@@ -62,33 +63,44 @@ def add(name, version, base=None):
 
 STUBS = {
     'sudo': '#!/bin/sh\nexec "$@"\n',
-    'pacman': '''#!/bin/sh
-echo "pacman $*" >> "$STUB/log"
-case "$1" in
--Q) echo "$2 $(cat "$STUB/installed-$2")" ;;
--Sp) rc=0; for p; do [ ! -e "$STUB/missing/$p" ] || { echo "error: target not found: $p" >&2; rc=1; }; done; exit $rc ;;
--S) for p; do [ ! -e "$STUB/missing/$p" ] || exit 1; done; for p; do [ ! -e "$STUB/noinstall/$p" ] || exit 1; done ;;
-esac
+    'pacman': '''#!/usr/bin/env python3
+from stublib import *
+a = sys.argv[1:]; log('pacman', *a); names = [x for x in a[1:] if not x.startswith('-')]
+missing = [n for n in names if (S/'missing'/n).exists()]
+if a[0] == '-Q': print(a[1], (S/f'installed-{a[1]}').read_text())
+if a[0] == '-Sp' and missing:
+    print(*(f'error: target not found: {n}' for n in missing), sep='\\n', file=sys.stderr); sys.exit(1)
+if a[0] == '-S':
+    if missing: sys.exit(1)
+    for n in names:
+        v = entries().get(n, {}).get('VERSION')
+        if (S/'noinstall'/f'{n}-{v}').exists(): sys.exit(1)
+        if v: (S/'inst'/n).write_text(v)
 ''',
     'aur': '''#!/usr/bin/env python3
 from stublib import *
 v, a = sys.argv[1], sys.argv[2:]
 if v == 'sync':
     n = a[-1]; log('sync', n); log('PATH', os.environ['PATH'])
+    if (S/'deps'/n).exists():
+        d = (S/'deps'/n).read_text(); add(d, (S/'aur'/d).read_text())
     if not (S/'aur'/n).exists(): sys.exit(1)
     want = (S/'aur'/n).read_text()
     have = entries().get(n, {}).get('VERSION', '')
-    if have == want or have.startswith(want + '.'): sys.exit(0)
+    if have == want or have.startswith(want + '.') or (have and (S/'vcs'/n).exists()): sys.exit(0)
     if (S/'slow'/n).exists(): time.sleep(60)
     if (S/'fail'/n).exists(): sys.exit(1)
-    add(n, want)
+    add(n, (S/'vcs'/n).read_text() + '-1' if (S/'vcs'/n).exists() else want)
 elif v == 'fetch':
     n = a[-1]; ver, rel = (S/'aur'/n).read_text().rsplit('-', 1)
-    os.mkdir(n); Path(n, 'PKGBUILD').write_text(f'pkgname={n}\\npkgver={ver}\\npkgrel={rel}\\n')
+    os.mkdir(n); Path(n, 'PKGBUILD').write_text(f'pkgname={n}\\npkgver={ver}\\npkgrel={rel}\\n' + ('pkgver() {\\n:\\n}\\n' if (S/'vcs'/n).exists() else ''))
 elif v == 'build':
     d = dict(l.split('=', 1) for l in Path('PKGBUILD').read_text().split() if '=' in l)
     log('build', d['pkgname'], d['pkgver'] + '-' + d['pkgrel'])
     if (S/'fail'/d['pkgname']).exists(): sys.exit(1)
+    v = S/'vcs'/d['pkgname']
+    if v.exists() and '--holdver' not in ' '.join(a) and v.read_text() != d['pkgver']:
+        d['pkgver'], d['pkgrel'] = v.read_text(), '1'
     add(d['pkgname'], d['pkgver'] + '-' + d['pkgrel'])
 ''',
     'repo-add': '''#!/usr/bin/env python3
@@ -104,15 +116,28 @@ e = entries()
 for n in sys.argv[2:]: e.pop(n, None)
 save(e)
 ''',
-    'makepkg': '#!/bin/sh\necho "makepkg $PWD" >> "$STUB/log"\n: > aurutils-23.3-1-x86_64.pkg.tar.zst\n',
+    'makepkg': '''#!/usr/bin/env python3
+from stublib import *
+import re
+if '--nobuild' in sys.argv:
+    p = Path('PKGBUILD'); t = p.read_text(); n = re.search('^pkgname=(.*)', t, re.M)[1]
+    t = re.sub('^pkgver=.*', 'pkgver=' + (S/'vcs'/n).read_text(), t, flags=re.M)
+    p.write_text(re.sub('^pkgrel=.*', 'pkgrel=1', t, flags=re.M))
+else:
+    log('makepkg', os.getcwd()); Path('aurutils-23.3-1-x86_64.pkg.tar.zst').write_text('')
+''',
 }
 
 SONAMES = '''#!/usr/bin/env python3
 from stublib import *
 if (S/'sonames-broken').exists(): sys.exit(2)
 rc = 0
-for n, d in entries().items():
-    p = S/'findings'/f"{n}-{d['VERSION']}"
+for q in sorted((S/'inst').iterdir()):
+    n = q.name; p = S/'findings'/f"{n}-{q.read_text()}"
+    if n not in entries(): continue
+    if (S/'needs'/n).exists():      # breaks unless this exact version is installed
+        host, v = (S/'needs'/n).read_text().split()
+        if d_ver(host) != v and q.read_text() != '1-1': print(n, '/usr/bin/' + n, 'lib' + host, sep='\t'); rc = 1
     if p.exists(): print(n, '/usr/bin/' + n, p.read_text(), sep='\\t'); rc = 1
 sys.exit(rc)
 '''
@@ -123,7 +148,7 @@ class World:
 
     def __init__(self, **aur):
         self.dir = Path(tempfile.mkdtemp())
-        for d in ('bin', 'aur', 'fail', 'slow', 'noinstall', 'missing', 'findings', 'repo',
+        for d in ('bin', 'aur', 'fail', 'slow', 'noinstall', 'missing', 'findings', 'inst', 'needs', 'vcs', 'deps', 'repo',
                   'src/scripts', 'src/packaging/vend', 'src/packaging/aurutils',
                   'src/group_vars/all', 'etc'):
             (self.dir / d).mkdir(parents=True)
@@ -165,6 +190,8 @@ class World:
     def night(self, limit='20'):
         """Run once, then play the host: results become the next --previous."""
         (self.dir / 'log').write_text('')
+        for gone in (self.dir / 'inst').iterdir():
+            gone.unlink()
         repo = self.dir / 'repo'
         for old in repo.glob('gatherd-fleet.db*'):
             old.unlink()
@@ -253,7 +280,7 @@ w.done()
 # 4. A new version that will not install is not published over a good one.
 w = World(one='1-1').night()
 w.offer(one='2-1')
-w.mark('noinstall', 'one')
+w.mark('noinstall', 'one-2-1')
 w.night()
 check('an uninstallable new version is held back', w.file('one') == f('one', '1-1'), w.results)
 check('and reported', w.failures() == [('one', 'install')], w.failures())
@@ -311,6 +338,72 @@ check('an update that adds one is held back', w.file('one') == f('one', '2-1'), 
 check('and reported', w.failures() == [('one', 'sonames')], w.failures())
 w.done()
 
+# A -git package: its pkgver() resets pkgrel to 1 behind the rebuild's back.
+w = World(vcs='r1-1')
+w.mark('vcs', 'vcs', 'r2')
+w.night()
+check('a -git package is published as what it built', w.file('vcs') == f('vcs', 'r2-1'), w.results)
+w.mark('findings', 'vcs-r2-1', 'libold.so.1')
+w.night()
+check('its rebuild gets a new version all the same', w.file('vcs') == f('vcs', 'r2-1.1'), (w.results, w.log))
+w.done()
+
+# A package that stops building while a library it lacks is known.
+w = World(one='1-1')
+w.mark('findings', 'one-1-1', 'libgone.so')
+w.night()
+(w.dir / 'aur/one').unlink()
+w.night()
+check('a package that no longer builds is still checked',
+      w.entry('one')['findings'] == ['/usr/bin/one libgone.so'], w.results)
+w.offer(one='1-1')
+w.night()
+check('so its return is not taken for a new problem', w.failures() == [] and
+      w.file('one') == f('one', '1-1'), (w.failures(), w.results))
+(w.dir / 'aur/one').unlink()
+w.mark('noinstall', 'one-1-1')
+w.night()
+check('one that cannot even be installed keeps its finding',
+      w.entry('one')['findings'] == ['/usr/bin/one libgone.so'], w.results)
+w.done()
+
+# A library moves on a night when the AUR cannot be reached.
+w = World(one='1-1').night()
+(w.dir / 'aur/one').unlink()
+w.mark('findings', 'one-1-1', 'libold.so.1')
+w.night()
+check('a break that could not be repaired is recorded',
+      w.entry('one')['findings'] == ['/usr/bin/one libold.so.1'], w.results)
+w.offer(one='1-1')
+w.night()
+check('and repaired as soon as it can be', w.file('one') == f('one', '1-1.1') and
+      w.failures() == [], (w.results, w.log))
+w.done()
+
+# A held-back version that another package's build brings back.
+w = World(lib='1-1', app='1-1')
+w.mark('deps', 'app', 'lib')
+w.night()
+w.offer(lib='2-1')
+w.mark('noinstall', 'lib-2-1')
+w.night()
+check('a held-back version stays held', w.file('lib') == f('lib', '1-1') and
+      w.failures() == [('lib', 'install')], (w.results, w.failures()))
+w.done()
+
+# What was built against a held-back version cannot be published without it.
+w = World(lib='1-1', app='1-1').night()
+w.offer(lib='2-1', app='2-1')
+w.mark('findings', 'lib-2-1', 'libnew.so')
+w.mark('needs', 'app', 'lib 2-1')
+w.night()
+check('a package broken by a hold is held too',
+      (w.file('lib'), w.file('app')) == (f('lib', '1-1'), f('app', '1-1')), w.results)
+check('and both are reported', sorted(w.failures()) == [('app', 'sonames'), ('lib', 'sonames')], w.failures())
+check('with the findings of what is actually published',
+      w.entry('lib')['findings'] == [] and w.entry('app')['findings'] == [], w.results)
+w.done()
+
 # 8. A package tied to the exact build of another.
 w = World(plug='1-1').night()
 check('what it was built against is recorded', w.entry('plug').get('built_against') == {'host': '5-1'}, w.results)
@@ -323,13 +416,17 @@ check('and the record moves on', w.entry('plug')['built_against'] == {'host': '5
 w.done()
 
 # 9. The soname check cannot run.
-w = World(one='1-1').night()
+w = World(one='1-1', two='1-1')
+w.mark('findings', 'two-1-1', 'libgone.so')
+w.night()
 w.offer(one='2-1')
 (w.dir / 'sonames-broken').write_text('')
+w.mark('findings', 'two-1-1', 'libgone.so')
 w.night()
 check('a soname check that cannot run is reported, not read as clean',
       ('gatherd-assert-sonames', 'sonames') in w.failures(), w.failures())
 check('and does not stop updates', w.file('one') == f('one', '2-1'), w.results)
+check('or forget what was known', w.entry('two')['findings'] == ['/usr/bin/two libgone.so'], w.results)
 w.done()
 
 print(f'\n{passed} passed, {failed} failed')

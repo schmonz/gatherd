@@ -81,6 +81,11 @@ class Fleet:
         self.work.mkdir(parents=True)
         self.main_log = repo / 'guest-build.log'
         self.failed = {}
+        # Kept at last time's version, because tonight's is worse.
+        self.held = set()
+        # Published but not installable here, so nothing can be said about them.
+        self.unchecked = set()
+        self.unrepaired = set()
         config = yaml.safe_load((src / 'group_vars/all/main.yml').read_text())
         self.rebuild_with = config.get('fleet_rebuild_with') or {}
 
@@ -103,15 +108,38 @@ class Fleet:
         self.failed.setdefault(pkgbase, {'pkgbase': pkgbase, 'stage': stage,
                                          'log': Path(log).name})
 
-    def restore(self, name):
-        """Put last time's version of a package back, or drop it if it is new."""
-        old = self.previous.get(name)
-        if old:
-            must(['repo-add', '-q', self.repo / f'{DB}.db.tar.zst',
-                  self.repo / old['filename']], self.main_log)
-        else:
-            must(['repo-remove', '-q', self.repo / f'{DB}.db.tar.zst', name],
-                 self.main_log)
+    def hold(self, name, stage, log):
+        """Report a package, and keep last time's version of it."""
+        self.fail(name, stage, log)
+        self.held.add(name)
+
+    def install(self, name, log):
+        return run(['sudo', 'pacman', '-S', '--noconfirm', name], log, limit=LIMIT)
+
+    def apply_holds(self):
+        """Make the repository and this machine agree with self.held.
+
+        Done after the builds and not as each is held, because `aur sync` also
+        builds an outdated dependency of what it was asked for, and so can bring
+        a held version back.
+        """
+        database = self.repo / f'{DB}.db.tar.zst'
+        changed = []
+        for name in sorted(self.held):
+            old, now = self.previous.get(name), self.current().get(name)
+            if old and (not now or now['version'] != old['version']):
+                must(['repo-add', '-q', database, self.repo / old['filename']],
+                     self.main_log)
+                changed.append(name)
+            elif not old and now:
+                must(['repo-remove', '-q', database, name], self.main_log)
+        if changed:
+            must(['sudo', 'pacman', '-Sy'], self.main_log)
+        for name in sorted(self.held & self.previous.keys()):
+            # Without this the check below would look at the version that was
+            # held back instead of the one being published.
+            if not self.install(name, self.main_log):
+                self.unchecked.add(name)
 
     # -- preparation ---------------------------------------------------------
 
@@ -193,30 +221,46 @@ class Fleet:
         # Checked as well as the exit status, because a name nobody builds any
         # more must not pass for one that is merely up to date.
         if not built or name not in self.current():
-            self.fail(name, 'build', log)
-        elif not run(['sudo', 'pacman', '-S', '--noconfirm', name], log, limit=LIMIT):
-            self.fail(name, 'install', log)
-            old = self.previous.get(name)
-            if not old or old['version'] != self.current()[name]['version']:
-                self.restore(name)
-        else:
+            self.hold(name, 'build', log)
+        elif self.install(name, log):
             log.unlink()
+        elif self.unchanged(name):
+            self.fail(name, 'install', log)
+            self.unchecked.add(name)
+        else:
+            self.hold(name, 'install', log)
+
+    def unchanged(self, name):
+        now, old = self.current().get(name), self.previous.get(name)
+        return bool(now and old and now['version'] == old['version'])
 
     def rebuild(self, entry):
         """Build the same version again under a higher pkgrel."""
-        log = self.repo / f'{entry["name"]}.log'
+        name = entry['name']
+        log = self.repo / f'{name}.log'
         log.unlink(missing_ok=True)
-        release = entry['version'].rpartition('-')[2]
-        whole, _, part = release.partition('.')
-        bumped = f'{whole}.{int(part or 0) + 1}'
-        here = self.checkout(entry['name'], entry['pkgbase'])
+        here = self.checkout(name, entry['pkgbase'])
         if here is None:
             return False
         pkgbuild = here / 'PKGBUILD'
-        pkgbuild.write_text(re.sub(r'^pkgrel=.*$', f'pkgrel={bumped}',
+        margs = '--skippgpcheck'
+        if re.search(r'^pkgver\s*\(\)', pkgbuild.read_text(), re.M):
+            # makepkg puts pkgrel back to 1 when pkgver() finds a newer version
+            # than the PKGBUILD names, which would give the rebuild the name of
+            # the package it replaces. So let it do that first, and then not.
+            if not run(['makepkg', '--nobuild', '--nodeps', '--noconfirm', margs],
+                       log, here, LIMIT):
+                return False
+            margs += ',--holdver'
+        whole, _, part = entry['version'].rpartition('-')[2].partition('.')
+        pkgbuild.write_text(re.sub(r'^pkgrel=.*$', f'pkgrel={whole}.{int(part or 0) + 1}',
                                    pkgbuild.read_text(), flags=re.M))
-        return (run([*BUILD, '--force'], log, here, LIMIT) and
-                run(['sudo', 'pacman', '-S', '--noconfirm', entry['name']], log, limit=LIMIT))
+        command = [margs if word == '--skippgpcheck' else word for word in BUILD]
+        # The version is compared because everything downstream trusts it to
+        # tell a rebuild from the original.
+        return (run([*command, '--force'], log, here, LIMIT) and
+                self.current()[name]['version'] != entry['version'] and
+                self.install(name, log))
 
     # -- libraries -----------------------------------------------------------
 
@@ -243,45 +287,42 @@ class Fleet:
     def built_against(self, name):
         return {host: self.installed(host) for host in self.rebuild_with.get(name, [])}
 
+    def is_new(self, name, what):
+        return not set(what) <= set(self.previous.get(name, {}).get('findings', []))
+
     def repair(self):
-        """Rebuild what a moved library broke. Return the final findings."""
-        now = self.current()
+        """Rebuild what a moved library broke, hold back what stays broken.
+
+        Returns the findings of exactly the set that will be published.
+        """
+        self.apply_holds()
         found = self.findings()
-
-        def unchanged(name):
-            return name in self.previous and name in now and \
-                self.previous[name]['version'] == now[name]['version']
-
-        def is_new(name, what):
-            return not set(what) <= set(self.previous.get(name, {}).get('findings', []))
-
-        stale = {name for name in self.rebuild_with if unchanged(name) and
+        stale = {name for name in self.rebuild_with if self.unchanged(name) and
                  self.previous[name].get('built_against') != self.built_against(name)}
         broken = {name for name, what in (found or {}).items()
-                  if unchanged(name) and is_new(name, what)}
-        rebuilt = set()
+                  if self.unchanged(name) and (self.is_new(name, what) or
+                                               self.previous[name].get('retry'))}
         for name in sorted(stale | broken):
-            if self.rebuild(now[name]):
-                rebuilt.add(name)
-            else:
-                self.fail(name, 'build', self.repo / f'{name}.log')
-                self.restore(name)
-        if rebuilt:
-            before, found = found, self.findings()
-        else:
-            before = found
-        if found is None:
-            return {}
-        for name, what in list(found.items()):
-            if name not in self.previous or not is_new(name, what):
-                continue
-            self.fail(name, 'sonames', self.repo / 'sonames.log')
-            self.restore(name)
-            if unchanged(name):
-                # It was fine last time and rebuilding did not help. Recording
-                # this is what stops tomorrow night from trying again.
-                found[name] = before.get(name, what)
-            else:
+            if not self.rebuild(self.current()[name]):
+                self.unrepaired.add(name)
+                self.hold(name, 'build', self.repo / f'{name}.log')
+        # More than once, because holding one package back can break another that
+        # was built against the version now held.
+        while True:
+            self.apply_holds()
+            found = self.findings()
+            bad = [name for name, what in (found or {}).items()
+                   if name in self.previous and name not in self.held and
+                   self.is_new(name, what)]
+            if not bad:
+                break
+            for name in bad:
+                self.hold(name, 'sonames', self.repo / 'sonames.log')
+        # What could not be looked at keeps what was known about it.
+        blind = self.previous.keys() if found is None else self.unchecked
+        found = found or {}
+        for name in blind:
+            if self.unchanged(name):
                 found[name] = self.previous[name].get('findings', [])
         return found
 
@@ -294,7 +335,10 @@ class Fleet:
             else:
                 against = self.built_against(name)
             packages.append({**entry, 'findings': found.get(name, []),
-                             'built_against': against})
+                             'built_against': against,
+                             # Its finding is known, but no rebuild has been
+                             # tried on it yet, so tomorrow should.
+                             'retry': name in self.unrepaired and name in found})
         return {'packages': packages, 'failed': list(self.failed.values())}
 
 

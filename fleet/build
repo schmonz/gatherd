@@ -40,8 +40,13 @@ push_published() { # only what the manifest names, not older versions
     vm_push "$RUN/outgoing/" builder:/fleet/repo/
 }
 
-tidy() {
-    rm -rf "$RUN/disk.qcow2" "$RUN/seed" "$RUN/seed.iso" "$RUN/outgoing" "$RUN/incoming" "$RUN/key" "$RUN/key.pub"
+tidy() { # keep logs and consoles, drop the rest, for every run there has been
+    local run part
+    for run in "$DIR/runs"/*/; do
+        for part in disk.qcow2 seed seed.iso outgoing incoming key key.pub; do
+            rm -rf "${run:?}$part"
+        done
+    done
     find "$DIR/runs" -mindepth 1 -maxdepth 1 -type d | sort | head -n "-$KEEP_RUNS" |
         while IFS= read -r old; do rm -rf "$old"; done
 }
@@ -60,6 +65,10 @@ main() {
         FLEET_UPDATED=1 exec "$SRC/fleet/build" "$@"
     fi
 
+    # Here and not only at the end: a run that was killed, or lost power, left
+    # its disk image behind, and enough of those would leave no room to start.
+    tidy
+    mkdir -p "$DIR/pkgcache"
     free=$(df --output=avail -B1G "$DIR" | tail -n 1)
     [ "$free" -ge "${FLEET_MIN_FREE_GB:-40}" ] ||
         die "only $((free))G free under $DIR; not starting"
@@ -97,6 +106,9 @@ main() {
     mkdir "$RUN/logs"
     find "$RUN/incoming" -maxdepth 1 -type f -name '*.log' -exec mv -t "$RUN/logs" {} +
     if [ "$status" -ne 0 ]; then
+        # pacman will not get past a damaged file in its cache, and this cache
+        # goes back in every night, so do not let one outlive the failure.
+        rm -rf "$DIR/pkgcache"
         tidy
         die "the build in the VM did not finish; see $RUN/logs"
     fi

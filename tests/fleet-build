@@ -35,7 +35,7 @@ vm_fetch_image() { say fetch_image; echo "$1/image.qcow2"; }
 vm_start() { say "start $1 $2"; : > "$2/disk.qcow2"; : > "$2/seed.iso"; mkdir "$2/seed"; : > "$2/console.1.log"; [ ! -e "$STUB/no-boot" ]; }
 vm_update() { say update; }
 vm_ssh() { say "ssh $*"; case "$*" in *guest-build*) [ ! -e "$STUB/guest-dies" ] ;; esac; }
-vm_push() { say "push $1 $2"; }
+vm_push() { say "push $1 $2"; [ -e "$1" ]; }
 vm_pull() { say "pull $1 $2"; mkdir -p "$2"; : > "$2/results.json"; : > "$2/zoom.log"; }
 vm_stop() { say stop; }
 trap 'say trapped' EXIT
@@ -100,7 +100,19 @@ mv "$WORK/origin" "$WORK/gone"; night; refute "an unreachable origin fails the r
 refute "rather than publishing an old commit as new" called publish
 mv "$WORK/gone" "$WORK/origin"
 
-# 5. Old runs go.
+# 5. What a run that was killed leaves behind.
+mkdir -p "$GATHERD_FLEET_DIR/runs/20200101-000000-dead/incoming"
+: > "$GATHERD_FLEET_DIR/runs/20200101-000000-dead/disk.qcow2"
+FLEET_MIN_FREE_GB=99999999 night
+refute "its disk is freed before asking whether there is room" \
+    test -e "$GATHERD_FLEET_DIR/runs/20200101-000000-dead/disk.qcow2"
+refute "and so is what it had fetched" test -e "$GATHERD_FLEET_DIR/runs/20200101-000000-dead/incoming"
+rm -rf "$GATHERD_FLEET_DIR/pkgcache" "$GATHERD_FLEET_DIR/pkgcache.new"; mkdir "$GATHERD_FLEET_DIR/pkgcache.new"
+night; eq "a missing package cache is no obstacle" 0 "$?"
+: > "$GATHERD_FLEET_DIR/pkgcache/poison"; touch "$STUB/guest-dies"; night; rm "$STUB/guest-dies"
+refute "a cache that a failed build used is not used again" test -e "$GATHERD_FLEET_DIR/pkgcache/poison"
+
+# 6. Old runs go.
 rm -rf "$GATHERD_FLEET_DIR/runs"/*
 for i in 1 2 3 4 5 6 7; do mkdir "$GATHERD_FLEET_DIR/runs/2020010$i-000000"; done
 night

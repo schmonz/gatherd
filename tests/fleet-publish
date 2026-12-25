@@ -67,7 +67,7 @@ class Night:
         if listed:
             self.packages.append({'name': name, 'pkgbase': name, 'version': version,
                                   'filename': path.name, 'findings': [],
-                                  'built_against': {}, **extra})
+                                  'built_against': {}, 'retry': False, **extra})
         return path
 
     def publish(self, results=True, **env):
@@ -108,7 +108,7 @@ class Night:
 
 # 1. An ordinary night.
 n = Night()
-n.package('one', '1-1', findings=['/usr/bin/one libgone.so'])
+n.package('one', '1-1', findings=['/usr/bin/one libgone.so'], retry=True)
 n.package('two', '1:2.0-1', arch='any', built_against={'host': '5-1'})
 n.package('one-debug', '1-1', listed=False)
 n.failed = [{'pkgbase': 'three', 'stage': 'build', 'log': 'three.log'}]
@@ -119,6 +119,7 @@ check('and says what it was built from', m['format'] == 1 and m['gatherd_head'] 
 check('every file is present, hashed and signed', n.sound())
 check('a version with an epoch keeps it', {p['name']: p['version'] for p in m['packages']}['two'] == '1:2.0-1')
 check('what the guest learned is carried', m['packages'][0]['findings'] == ['/usr/bin/one libgone.so'] and
+      m['packages'][0]['retry'] is True and m['packages'][1]['retry'] is False and
       m['packages'][1]['built_against'] == {'host': '5-1'}, m)
 check('failures are listed with a date', m['failed'][0]['pkgbase'] == 'three' and len(m['failed'][0]['since']) == 10)
 check('debug packages are left behind', not list(n.repo.glob('one-debug*')))
@@ -142,27 +143,55 @@ check('and does not replace the published one', (n.repo / filename('one', '1-1')
 check('and the manifest describes the published one', n.sound())
 
 # 4. Things that are not what they say.
-good = n.raw()
-
-
 def refused(what):
     check(what, n.publish() == 1, n.err)
     check('  and the manifest is untouched', n.raw() == good)
     n.reset()
 
 
+def set_aside(what, version='1:2.0-1'):
+    """One bad package: reported, its last version kept, the rest published."""
+    n.package('good', '1-1')
+    check(what, n.publish() == 0 and n.sound(), n.err)
+    check('  it is reported', [(f['pkgbase'], f['stage']) for f in n.manifest()['failed']] == [('two', 'publish')],
+          n.manifest()['failed'])
+    check('  its last version stays', n.names().get('two') == filename('two', version, 'any'), n.names())
+    check('  and the others go out', 'good' in n.names())
+    n.reset()
+
+
 n.reset()
-n.package('evil', '1-1', claim=filename('one', '9-9'))
-refused('a file that lies about its name is refused')
 n.package('one', '1-1')
-n.packages[0]['filename'] = '../' + filename('one', '1-1')
-refused('a path in results.json is refused')
+n.package('two', '3-1', claim=filename('two', '9-9'))
+set_aside('a file that lies about its name is set aside')
 n.package('one', '1-1')
-n.packages[0]['version'] = '7-7'
-refused('a version that disagrees with the file is refused')
+n.package('two', '3-1')
+n.packages[1]['filename'] = '../' + filename('two', '3-1')
+set_aside('a path in results.json is set aside')
 n.package('one', '1-1')
-n.packages.append({**n.packages[0], 'name': 'ghost', 'filename': filename('ghost', '1-1')})
-refused('a package that never arrived is refused')
+n.package('two', '3-1')
+n.packages[1]['version'] = '7-7'
+set_aside('a version that disagrees with the file is set aside')
+n.package('one', '1-1')
+n.package('two', '3-1').unlink()
+set_aside('a package that never arrived is set aside')
+n.package('one', '1-1')
+n.package('two', '3-1', claim='two-3-1-x86_64.pkg.tar.xz')
+set_aside('a package in another format is set aside')
+n.package('one', '1-1')
+n.package('good', '1-1')
+n.package('two', '2.0~rc1-1')
+check('a version with a tilde is ordinary', n.publish() == 0 and
+      n.names()['two'] == filename('two', '2.0~rc1-1') and not n.manifest()['failed'], n.err)
+n.reset()
+n.package('one', '1-1')
+n.package('good', '1-1')
+n.package('new', '1-1', claim=filename('new', '9-9'))
+n.package('two', '2.0~rc1-1')
+check('a bad package with no last version is only reported', n.publish() == 0 and 'new' not in n.names() and
+      n.manifest()['failed'][0]['pkgbase'] == 'new', n.err)
+n.reset()
+good = n.raw()
 n.package('one', '1-1')
 check('no results.json is refused', n.publish(results=None) == 1)
 check('  and the manifest is untouched', n.raw() == good)
@@ -172,7 +201,8 @@ for text, what in (('{', 'malformed results'), ('[]', 'results of the wrong shap
     check('  and the manifest is untouched', n.raw() == good)
 n.reset()
 n.package('one', '1-1')
-n.package('two', '1:2.0-1', arch='any')
+n.package('good', '1-1')
+n.package('two', '2.0~rc1-1')
 (n.incoming / filename('passwd', '1-1')).symlink_to('/etc/passwd')
 check('a symlink is not followed', n.publish() == 0 and not list(n.repo.glob('passwd*')), n.err)
 
@@ -221,7 +251,7 @@ check('two versions are kept, with their signatures', left == sorted(
 n.reset()
 n.package('one', '4-1', listed=False)
 n.packages.append({'name': 'one', 'pkgbase': 'one', 'version': '2-1', 'findings': [],
-                   'filename': filename('one', '2-1'), 'built_against': {}})
+                   'filename': filename('one', '2-1'), 'built_against': {}, 'retry': False})
 n.package('one-more', '1-1')
 check('a held-back version stays however old', n.publish() == 0 and
       n.names()['one'] == filename('one', '2-1') and n.sound(), n.err)

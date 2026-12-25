@@ -91,6 +91,15 @@ eq "vm_ssh does not eat its caller's stdin" kept \
     "$(printf 'kept\n' | lib "vm_ssh builder cat >/dev/null; cat" 2>/dev/null)"
 rm "$WORK/bin/ssh"
 
+cat > "$WORK/bin/ssh" <<'STUB'
+#!/bin/sh
+echo "$*"
+STUB
+chmod +x "$WORK/bin/ssh"
+assert "a VM that stops answering does not hold a command forever" \
+    sh -c 'echo "$1" | grep -q ServerAliveInterval' _ "$(lib "vm_ssh builder true" 2>/dev/null)"
+rm "$WORK/bin/ssh"
+
 # 5. The image: fetched, checked, kept when the mirror misbehaves.
 IMG=Arch-Linux-x86_64-cloudimg.qcow2
 mkdir "$WORK/mirror" "$WORK/images"

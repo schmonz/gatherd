@@ -379,6 +379,11 @@ aur_slow_packages:
   # Anthropic's official .deb and declares conflicts=(claude claude-desktop-bin),
   # so it is the replacement rather than a fork.
   - claude-desktop
+  - openai-codex-bin
+  - antigravity-cli
+  # One window over Claude Code, Codex and OpenCode sessions. -bin bundles its
+  # own Electron (no electronNN in its depends), as CLAUDE.md requires.
+  - paseo-bin
   # IDE manager
   - jetbrains-toolbox
 

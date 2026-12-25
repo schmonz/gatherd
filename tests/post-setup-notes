@@ -245,16 +245,12 @@ refute "and gone again when the sentinel is not"     has 'libayatana-indicator3.
 
 # 14. Clean: no section at all. A gate with nothing to say says nothing.
 rm -f "$OUT"; sonames clean; STRAYS_MODE=clean; generate
-refute "says nothing when every package is accounted for" has 'does not account for'
+refute "says nothing when every package is accounted for" grep -q '^# Packages$' "$OUT"
 
-# 15. A stray: named, with both of the two things a human can do about it.
+# 15. A stray: named, under a Packages header, and nothing else.
 rm -f "$OUT"; STRAYS_MODE=stray; generate
-assert "names a stray package"            flows 'does not account for electron42'
+assert "names a stray package"            grep -qx -- '- electron42' "$OUT"
 assert "under a Packages header"          grep -q '^# Packages$' "$OUT"
-assert "and offers removal"               flows 'sudo pacman -Rs electron42'
-assert "or demotion, for a required one"  flows 'sudo pacman -D --asdeps electron42'
-assert "and says declaring is the answer for what something uses" \
-    flows 'If anything uses it'
 
 # 16. Exit 2 is not exit 0. A check that could not look has not said it is fine.
 rm -f "$OUT"; STRAYS_MODE=cannot; generate
@@ -268,13 +264,13 @@ assert "reports exit 1 with no names as a check that could not run" \
 
 # 17. The bullet is derived, so a second login must not stack a second copy.
 rm -f "$OUT"; STRAYS_MODE=stray; generate; generate
-_n=$(grep -c 'does not account for electron42' "$OUT" || true)
+_n=$(grep -cx -- '- electron42' "$OUT" || true)
 assert "the stray bullet does not accumulate (found $_n)" test "$_n" -eq 1
 
 # 18. postinstall clones the checkout before Ansible runs, so unlike Libraries
 #     this answers before REST has converged rather than hiding until it does.
 rm -f "$OUT"; SENTINEL_OVERRIDE=/nonexistent generate
-assert "answers before REST has converged" flows 'does not account for electron42'
+assert "answers before REST has converged" grep -qx -- '- electron42' "$OUT"
 
 STRAYS_MODE=clean
 
@@ -537,6 +533,19 @@ assert "the upgrade keeps what you wrote"             has 'an old note of mine'
 refute "and keeps a check the seen-list says you ticked off" grep -qxF -- "$_ticked" "$OUT"
 assert "while what is due and missing arrives"         has '  - Cafe Guest'
 refute "and the seen-list goes once it has been read"  test -e "$WORK/state/gatherd/post-setup-verify-seen"
+
+# A section you deleted whole, header and all, coming back for a new item. The
+# blank line it used to share with the next header is the one you kept, so the
+# section must bring its gap on the far side, not a second one on the near side.
+fresh
+awk '/^# Unmanaged WiFi$/{ skip = 1 } /^# Verify$/{ skip = 0 } !skip' "$OUT" > "$OUT.cut"
+mv "$OUT.cut" "$OUT"
+printf 'HomeNet\nCafe Guest\nAirport Free\n' > "$WIFI_SAVED"; generate_wifi
+assert "a section you deleted comes back for a new item"  has '  - Airport Free'
+assert "with a blank line between it and the next header" \
+    sh -c 'grep -B1 "^# Verify\$" "$1" | head -1 | grep -qx ""' _ "$OUT"
+refute "and no second blank line before it" \
+    sh -c 'awk "prev == \"\" && \$0 == \"\" && NR > 1 { found = 1 } { prev = \$0 } END { exit !found }" "$1"' _ "$OUT"
 
 fresh
 printf '<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< not a marker\nKEEP THIS\n' >> "$OUT"

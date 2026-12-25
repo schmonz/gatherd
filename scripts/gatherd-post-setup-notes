@@ -388,13 +388,10 @@ section_strays() {
     if [ "$_rc" -eq 1 ] && [ -s "$_tsv" ]; then
         while read -r _pkg; do
             [ -n "$_pkg" ] || continue
-            # Never one blanket command. --asdeps orphans what only a hook or
-            # script uses (rate-mirrors, here), and -Rs refuses what a package
-            # still requires (the electron that prompted this).
-            set -- "$@" "$_mark$_pkg. If anything uses it -- a hook, a script,\
- you -- declare it in the *_packages var for the tier that needs it. If not:\
- \`sudo pacman -Rs $_pkg\`, or \`sudo pacman -D --asdeps $_pkg\` when\
- \`pacman -Qi $_pkg\` lists something under Required By."
+            # Just the name. What to do about one is the same every time
+            # (declare it, or remove it) and repeating it per package buried
+            # the names under four lines of boilerplate each.
+            set -- "$@" "$_pkg"
         done < "$_tsv"
     elif [ "$_rc" -ne 0 ]; then
         # Exit 2 is not exit 0, the same argument section_sonames makes. Nor is
@@ -722,6 +719,12 @@ awk '
         if (pend != "") ins[no + 1] = ins[no + 1] pend
         if (!changed) exit 3
         for (p = 1; p <= no + 1; p++) {
+            # A section arriving ahead of one of your headers, just after a
+            # blank line of yours, would print its own gap after that one --
+            # two in a row -- and leave nothing between it and your header.
+            # The blank you kept is its gap; it owes one on the far side.
+            if ((p in ins) && ins[p] ~ /^\n/ && p > 1 && p <= no && hdr[p] && keep[p - 1] && o[p - 1] == "")
+                ins[p] = substr(ins[p], 2) "\n"
             if (p in ins) printf "%s", ins[p]
             if (p <= no && keep[p]) print o[p]
         }

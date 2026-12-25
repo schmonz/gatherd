@@ -218,6 +218,9 @@
     regexp: '\bhtop\b'
     replace: btop
 
+- name: Compact waybar's meters
+  ansible.builtin.include_tasks: waybar_compact.yml
+
 - name: Configure waybar bar font size
   ansible.builtin.replace:
     path: "{{ target_home }}/.config/waybar/style.css"

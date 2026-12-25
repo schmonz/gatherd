@@ -1,0 +1,19 @@
+---
+- name: Drop the percent sign from waybar's meters
+  # Every meter on this bar is a percentage, so the sign says nothing and costs
+  # each one a character of width. Anchored to a "format" value that ENDS in
+  # `}%`, which is exactly cpu, memory, backlight, pulseaudio and battery: the
+  # tooltips keep theirs, and brightnessctl's `5%-` arguments are not formats.
+  ansible.builtin.replace:
+    path: "{{ target_home }}/.config/waybar/config"
+    regexp: '^(\s*"format": "[^"]*\})%(",?)\s*$'
+    replace: '\1\2'
+
+- name: Tighten the spacing between waybar's modules
+  # Half the stock 0.6rem a side, now that the percent signs are gone.
+  ansible.builtin.replace:
+    path: "{{ target_home }}/.config/waybar/style.css"
+    after: '#tray\s*\{'
+    before: '\}'
+    regexp: 'padding:\s*0\.5rem 0\.6rem;'
+    replace: 'padding: 0.5rem 0.3rem;'

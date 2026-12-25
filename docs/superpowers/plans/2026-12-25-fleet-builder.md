@@ -32,6 +32,16 @@
 - Default `makepkg.conf` also emits a `-debug` package for each compiled one.
 - `ssh` inside a script fed to `bash -s` eats the rest of the script. Use `ssh -n` unless stdin is meant.
 
+## Results of the trial runs, 2026-12-25
+
+Run on pet-power-plant from this branch, before merging, in a scratch directory with a throwaway key.
+
+- First full night: 22m08s, 54m CPU, 18.8G peak (the VM's 16G included). 41 packages published, the 3 fingerprint ones failed: `pod2man` is in `/usr/bin/core_perl`, which only a login shell has on `PATH`.
+- Second night, with that fixed: 8m18s, 44 of 44 published. That is the 43 on the list plus `aurutils`. No library findings.
+- The official set installs together without conflicts. `yay` is EndeavourOS's own and is skipped.
+- Disk: 2.5G published, 1.4G package cache, 4.4G in all.
+- Five live boots in a row, and all four trial runs, answered on the first attempt. The boot hang has not recurred, so it is still unexplained.
+
 ## Review Focus
 
 1. A hostile or broken guest returns a file whose name matches an already published package but whose contents differ. The published file must not change. (Task 4)

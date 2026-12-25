@@ -23,6 +23,11 @@ used 40m of CPU, peaked at 6.1G of memory and touched swap. That includes
 current costs the same again on every upgrade, and today nothing pays it
 (same spec, §1 second paragraph).
 
+**In progress:** pet-power-plant builds and signs every AUR and vendored package
+nightly (`plans/2026-12-25-fleet-builder.md`). Nothing installs from it yet, so
+no small machine is any faster. Next is delivery: step 2 in §8 of the fleet spec,
+which needs its own plan.
+
 **Open question:** the fleet repo answers the AUR-build part only. Still
 needed:
 - an inventory of every heavy step, not just the AUR ones, measured on the

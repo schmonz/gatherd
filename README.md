@@ -46,6 +46,10 @@ Everything hardware-specific is autodetected per machine (see below), so an unte
 - **Hardware** (autodetected per machine): Apple fan control and FaceTime HD camera driver; Chromebook function keys, AVS audio, lid-event poller, and OEM marketing-name label; phantom second display fix; software GL for old ATI GPUs; zswap for low-RAM machines; ambient light sensor; keyboard backlight; IR receiver tools; ThinkPad fan control, TrackPoint, ThinkVantage button, and battery charge thresholds; lid and power-button handling
 - **Dotfiles**: `gitconfig` and `tmux.conf` symlinked from [schmonz/dotfiles](https://github.com/schmonz/dotfiles)
 
+## The fleet builder
+
+Compiling and repackaging AUR software is too much for the machines gatherd is meant for. One capable machine does it for all of them: every night `fleet/build` builds each AUR and vendored package in a throwaway Arch VM, then signs and publishes the results locally. Set it up on any Linux machine with KVM by running `fleet/install`. gatherd's machines do not install from it yet.
+
 ## After install
 
 A handful of apps still need a one-time interactive sign-in (1Password, Tailscale, Claude, JetBrains, Zoom, iCloud via rclone). On each login gatherd regenerates a personalized post-setup notes file listing exactly which of those steps are still outstanding on this machine, plus a verification checklist — it doubles as the playbook's living test suite for a fresh repave.

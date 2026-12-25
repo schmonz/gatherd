@@ -465,6 +465,7 @@ section_verify() {
     verify_li 'AI usage in the bar: one 󰧑 icon+bar per signed-in provider between the idle inhibitor and CPU, no Claude starburst; hover shows each 5h figure, orange/red tracks 7d; click opens the TUI in foot.'
     verify_li 'Bar meters have no `%` and sit closer together: CPU, memory, brightness, volume, battery show bare numbers; their tooltips still say `%`.'
     verify_li 'Hot corners: resting the pointer half a second in the upper right locks; in the lower right it locks and the screen goes dark, and the first mouse move lights it again. Sweeping through either does nothing. (`gatherd-hot-corners --dry-run` notifies instead.)'
+    verify_li 'The fleet builder ran last night: on pet-power-plant, `cd ~/.local/share/gatherd-fleet && gpg --homedir gnupg -d repo/x86_64/manifest.asc | jq -c .built_at,.failed` prints last night and `[]`.'
     verify_li 'Paseo is reachable across the fleet: from another fleet machine, `nc -vz <this machine> 6767` succeeds.'
 }
 

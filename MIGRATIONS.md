@@ -101,6 +101,54 @@ unexpected path) exits nonzero, which is the answer that licenses deletion.
   check: tar -tf /var/cache/gatherd-aur/gatherd-aur.db.tar.zst | grep -qE '^claude-cowork-service-[0-9][^/]*/desc$'
   fresh-install expectation: absent (pure migration)
   measured: 2026-12-06 present on a converged machine (calibrated); fresh install not yet measured
+- roles/aur/tasks/main.yml:46 — Remove the Claude-only waybar usage meter
+  shape: state: absent
+  thing: claude-usage-waybar, replaced by omarchy-ai-usage-git
+  check: pacman -Qq claude-usage-waybar >/dev/null 2>&1
+  fresh-install expectation: absent (pure migration)
+  measured: 2026-12-23 present on a converged machine (calibrated); fresh install not yet measured
+- roles/aur/tasks/main.yml:55 — Drop claude-usage-waybar from the local AUR repo
+  shape: repo-remove
+  thing: the claude-usage-waybar entry in the gatherd-aur database, which `aur sync --upgrades` would keep rebuilding
+  check: tar -tf /var/cache/gatherd-aur/gatherd-aur.db.tar.zst | grep -qE '^claude-usage-waybar-[0-9][^/]*/desc$'
+  fresh-install expectation: absent (pure migration)
+  measured: 2026-12-23 present on a converged machine (calibrated); fresh install not yet measured
+- roles/desktop/tasks/waybar_ai_usage.yml:107 — Remove the Claude-only usage widget from waybar modules-right
+  shape: state: absent
+  thing: the "custom/claude-usage" entry in modules-right
+  check: grep -qE '^\s*"custom/claude-usage",' "$TARGET_HOME/.config/waybar/config"
+  fresh-install expectation: absent (pure migration)
+  measured: 2026-12-23 present on a converged machine (calibrated); fresh install not yet measured
+- roles/desktop/tasks/waybar_ai_usage.yml:114 — Remove the Claude-only usage widget config from waybar
+  shape: state: absent
+  thing: the claude-usage managed block in the waybar config
+  check: grep -qF '// BEGIN ANSIBLE MANAGED BLOCK: claude-usage' "$TARGET_HOME/.config/waybar/config"
+  fresh-install expectation: absent (pure migration)
+  measured: 2026-12-23 present on a converged machine (calibrated); fresh install not yet measured
+- roles/desktop/tasks/waybar_ai_usage.yml:121 — Remove the Claude-only usage widget from the waybar CSS module list
+  shape: state: absent
+  thing: the #custom-claude-usage, selector line in style.css
+  check: grep -qE '^#custom-claude-usage,' "$TARGET_HOME/.config/waybar/style.css"
+  fresh-install expectation: absent (pure migration)
+  measured: 2026-12-23 present on a converged machine (calibrated); fresh install not yet measured
+- roles/desktop/tasks/waybar_ai_usage.yml:128 — Remove the Claude-only usage widget styles from waybar CSS
+  shape: state: absent
+  thing: the claude-usage managed block (warning/critical colours) in style.css
+  check: grep -qF '/* BEGIN ANSIBLE MANAGED BLOCK: claude-usage */' "$TARGET_HOME/.config/waybar/style.css"
+  fresh-install expectation: absent (pure migration)
+  measured: 2026-12-23 present on a converged machine (calibrated); fresh install not yet measured
+- roles/desktop/tasks/waybar_ai_usage.yml:128 — Remove the Claude-only usage widget styles from waybar CSS
+  shape: state: absent
+  thing: the claude-usage-icon managed block (Claude Desktop's tray icon) in style.css
+  check: grep -qF '/* BEGIN ANSIBLE MANAGED BLOCK: claude-usage-icon */' "$TARGET_HOME/.config/waybar/style.css"
+  fresh-install expectation: absent (pure migration)
+  measured: 2026-12-23 present on a converged machine (calibrated); fresh install not yet measured
+- roles/desktop/tasks/waybar_ai_usage.yml:138 — Remove the Claude-only usage widget wrapper
+  shape: state: absent
+  thing: $TARGET_HOME/.local/bin/gatherd-claude-usage-waybar, the wrapper around claude-usage-waybar
+  check: test -e "$TARGET_HOME/.local/bin/gatherd-claude-usage-waybar"
+  fresh-install expectation: absent (pure migration)
+  measured: 2026-12-23 present on a converged machine (calibrated); fresh install not yet measured
 - roles/desktop/tasks/core.yml:40 — Remove obsolete per-user gatherd-askpass
   shape: state: absent
   check: test -e "$TARGET_HOME/.local/bin/gatherd-askpass"

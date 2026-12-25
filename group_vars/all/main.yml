@@ -157,6 +157,7 @@ rest_packages:
   - libayatana-appindicator  # localsend-bin
   - libayatana-indicator   # localsend-bin
   - xdg-user-dirs          # localsend-bin
+  - gum                    # omarchy-ai-usage-git
   - python-setuptools      # open-fprintd, python-validity
   - zip                    # piavpn-bin
   - innoextract            # python-validity
@@ -339,11 +340,11 @@ aur_packages:
   - koreader-bin
   # polkit agent that drives any prompt command (we point it at fuzzel)
   - cmd-polkit-git
-  # Claude Code usage meter for waybar: 5h session and 7d rolling utilization,
-  # read from the OAuth usage API rather than counted locally. Fast tier because
-  # it is a single Python script with no build step, and because the desktop
-  # REST tasks that patch it into the bar are gated on the binary existing.
-  - claude-usage-waybar
+  # AI usage meter for waybar (Claude, plus Codex/Gemini/Antigravity when they
+  # have credentials). Fast tier because it is shell scripts with no build
+  # step, and because the desktop REST tasks that patch it into the bar are
+  # gated on its scripts existing.
+  - omarchy-ai-usage-git
   # Firefox fork, for the one web app whose speaking exercises Helium cannot do.
   # Fast tier despite its size, because the speech-model warm in the desktop
   # REST tasks needs the browser to exist. Roles run before tasks within the

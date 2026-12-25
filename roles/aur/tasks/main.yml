@@ -43,6 +43,25 @@
     executable: /bin/bash
   changed_when: false
 
+- name: Remove the Claude-only waybar usage meter
+  # Replaced by omarchy-ai-usage-git. Machines converged before carry it; a
+  # fresh repave never installs it.
+  community.general.pacman:
+    name: claude-usage-waybar
+    state: absent
+  become: true
+  become_user: root
+
+- name: Drop claude-usage-waybar from the local AUR repo
+  # `aur sync --upgrades` would otherwise keep rebuilding a package nothing
+  # declares.
+  ansible.builtin.command: "repo-remove {{ aur_repo_dir }}/{{ aur_repo_name }}.db.tar.zst claude-usage-waybar"
+  register: _repo_remove_claude_usage
+  changed_when: _repo_remove_claude_usage.rc == 0
+  failed_when:
+    - _repo_remove_claude_usage.rc != 0
+    - "'not found' not in _repo_remove_claude_usage.stderr"
+
 - name: Check the build dependencies of aur_packages
   ansible.builtin.include_tasks: tasks/assert_aur_deps.yml
   vars:

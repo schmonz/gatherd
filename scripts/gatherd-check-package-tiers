@@ -33,6 +33,7 @@ ALLOWED = {
     'electron44': 'removal, not an install (only slack-electron needed it)',
     'asar': 'removal, not an install (only teams-for-linux-electron-bin needed it)',
     'claude-cowork-service': 'removal, not an install (superseded by the Cowork backend in claude-desktop)',
+    'claude-usage-waybar': 'removal, not an install (replaced by omarchy-ai-usage-git)',
     # Hardware-gated: each sits beside its has_* gate in its own tiny task file,
     # and being per-machine a generic cache stick cannot predict it anyway.
     'grub-btrfs': 'hardware-gated (has_grub)',

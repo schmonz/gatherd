@@ -1,0 +1,145 @@
+---
+# AI usage in the bar: omarchy-ai-usage polls every provider it finds
+# credentials for (Claude via ~/.claude/.credentials.json, and Codex, Gemini,
+# Antigravity when present) and draws one icon+bar per provider that answered.
+# Click opens its TUI.
+#
+# REST rather than CORE: the module is inert without its AUR package, and CORE
+# installs nothing. The aur role runs earlier in the same User play.
+#
+# Exec'd straight from /usr/share rather than through the wrappers the package's
+# post_install writes into ~/.config/waybar/scripts. That hook guesses the user
+# (SUDO_USER, then logname, then the first uid >= 1000), and its waybar step
+# assumes Omarchy's config.jsonc: measured 2026-12-23, it copied its scripts
+# and wrote ~/.config/ai-usage/config.json, then died under `set -e` before it
+# touched this bar's `config` or style.css. The one thing it does leave behind
+# matters: lib.sh's resolve_libexec_dir runs the provider scripts from
+# ~/.local/libexec/ai-usage whenever that exists, and from this directory only
+# when it does not. post_upgrade recopies it on every upgrade, so the two
+# agree as long as the hook keeps picking this user.
+
+- name: Check whether the AI usage monitor is installed
+  ansible.builtin.stat:
+    path: /usr/share/omarchy-ai-usage/scripts/ai-usage.sh
+  register: _ai_usage
+
+- name: Show one usage bar per AI provider
+  # Only display_mode is owned here; the TUI's settings screen writes the rest
+  # of this file, and replacing it wholesale would undo those on every converge.
+  ansible.builtin.shell: |
+    set -eu
+    f="{{ target_home }}/.config/ai-usage/config.json"
+    mkdir -p "$(dirname "$f")"
+    [ -s "$f" ] || echo '{}' > "$f"
+    [ "$(jq -r '.display_mode // ""' "$f")" = full ] && exit 0
+    tmp=$(mktemp "$f.XXXXXX")
+    jq '.display_mode = "full"' "$f" > "$tmp"
+    mv "$tmp" "$f"
+    echo changed
+  register: _ai_usage_mode
+  changed_when: "'changed' in _ai_usage_mode.stdout"
+  when: _ai_usage.stat.exists
+  notify: Reload waybar
+
+- name: Add the AI usage widget to waybar modules-right
+  # Between idle_inhibitor and cpu, with the other live meters. Anchored to the
+  # array-entry form: a bare '"custom/ai-usage"' also matches the settings key
+  # below, and lineinfile rewrites the LAST match.
+  ansible.builtin.lineinfile:
+    path: "{{ target_home }}/.config/waybar/config"
+    insertafter: '"idle_inhibitor",'
+    line: '        "custom/ai-usage",'
+    regexp: '^\s*"custom/ai-usage",'
+  when: _ai_usage.stat.exists
+  notify: Reload waybar
+
+- name: Add the AI usage widget config to waybar
+  # Signal 9 because the TUI hardcodes `pkill -RTMIN+9 waybar` after every
+  # settings change; any other number leaves those changes invisible until the
+  # next poll. on-click opens foot directly because upstream's launcher is an
+  # Omarchy command that does not exist here.
+  ansible.builtin.blockinfile:
+    path: "{{ target_home }}/.config/waybar/config"
+    insertbefore: '"cpu":'
+    marker: "// {mark} ANSIBLE MANAGED BLOCK: ai-usage"
+    block: |2
+          "custom/ai-usage": {
+              "exec": "/usr/share/omarchy-ai-usage/scripts/ai-usage.sh",
+              "return-type": "json",
+              "format": "{}",
+              "interval": 60,
+              "signal": 9,
+              "tooltip": true,
+              "on-click": "foot /usr/share/omarchy-ai-usage/scripts/ai-usage-tui.sh"
+          },
+  when: _ai_usage.stat.exists
+  notify: Reload waybar
+
+- name: Add the AI usage widget to the waybar CSS module list
+  ansible.builtin.lineinfile:
+    path: "{{ target_home }}/.config/waybar/style.css"
+    insertafter: '#idle_inhibitor,'
+    regexp: '^#custom-ai-usage,'
+    line: '#custom-ai-usage,'
+  when: _ai_usage.stat.exists
+  notify: Reload waybar
+
+- name: Add the AI usage widget thresholds to waybar CSS
+  # orange and red, the same as #cpu and #memory beside it, rather than
+  # upstream's Catppuccin hex. ai-ok is left uncoloured. In full mode the bar
+  # draws each provider's 5h usage, but the class comes from the worst 7d one
+  # (ai-usage.sh), so an empty bar can be orange: that is the 7d warning.
+  ansible.builtin.blockinfile:
+    path: "{{ target_home }}/.config/waybar/style.css"
+    insertbefore: '^#memory \{'
+    marker: "/* {mark} ANSIBLE MANAGED BLOCK: ai-usage */"
+    block: |
+      #custom-ai-usage.ai-warn {
+          color: orange;
+      }
+
+      #custom-ai-usage.ai-crit {
+          color: red;
+      }
+  when: _ai_usage.stat.exists
+  notify: Reload waybar
+
+# The Claude-only widget this replaces (claude-usage-waybar, a gatherd wrapper,
+# and Claude Desktop's tray icon drawn behind it). Ungated: a machine converged
+# before carries all of it whether or not the new package has landed yet, and
+# leaving both would draw two meters for the same quota.
+- name: Remove the Claude-only usage widget from waybar modules-right
+  ansible.builtin.lineinfile:
+    path: "{{ target_home }}/.config/waybar/config"
+    regexp: '^\s*"custom/claude-usage",'
+    state: absent
+  notify: Reload waybar
+
+- name: Remove the Claude-only usage widget config from waybar
+  ansible.builtin.blockinfile:
+    path: "{{ target_home }}/.config/waybar/config"
+    marker: "// {mark} ANSIBLE MANAGED BLOCK: claude-usage"
+    state: absent
+  notify: Reload waybar
+
+- name: Remove the Claude-only usage widget from the waybar CSS module list
+  ansible.builtin.lineinfile:
+    path: "{{ target_home }}/.config/waybar/style.css"
+    regexp: '^#custom-claude-usage,'
+    state: absent
+  notify: Reload waybar
+
+- name: Remove the Claude-only usage widget styles from waybar CSS
+  ansible.builtin.blockinfile:
+    path: "{{ target_home }}/.config/waybar/style.css"
+    marker: "/* {mark} ANSIBLE MANAGED BLOCK: {{ item }} */"
+    state: absent
+  loop:
+    - claude-usage
+    - claude-usage-icon
+  notify: Reload waybar
+
+- name: Remove the Claude-only usage widget wrapper
+  ansible.builtin.file:
+    path: "{{ target_home }}/.local/bin/gatherd-claude-usage-waybar"
+    state: absent

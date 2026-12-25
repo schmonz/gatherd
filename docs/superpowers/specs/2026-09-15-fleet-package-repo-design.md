@@ -1,149 +1,227 @@
 # Fleet Package Repository — Design
 
-**Type:** New subsystem. Builds AUR and vendored packages once, for every machine,
-and delivers them by USB stick or network through one code path.
+**Type:** New subsystem. Builds AUR and vendored packages once, for every
+machine, and delivers them by USB stick, home network or Tailscale through one
+install path.
 
-**Date:** 2026-09-15
-**Status:** Draft. One decision open (§6). Not yet implemented.
-**Related:** `specs/2026-06-29-travel-repave-design.md` (D1, D2, D9: the stick as a
-first-class repave source), `plans/2026-06-29-robust-convergence.md` Task 5
-(Phase 4, offline USB cache) and Task 6 (Phase 5, CI),
-`specs/2026-09-07-first-login-cohort-design.md` (the session barrier).
+**Date:** 2026-09-15, rewritten 2026-12-25
+**Status:** For review. Not implemented.
+**Supersedes:** Task 5 (offline USB cache) of
+`plans/2026-06-29-robust-convergence.md`. Task 4 (real connectivity) stays there
+and is step 4 of §8.
+**Related:** `specs/2026-06-29-travel-repave-design.md` (D1, D2, D3, D9),
+`specs/2026-09-07-first-login-cohort-design.md` (the session barrier),
+`plans/TODO.md` "gatherd must not have big, slow, resource-intensive steps".
 
 ---
 
 ## 1. Problem
 
-Every machine builds every AUR package into its own `/var/cache/gatherd-aur`
-(`aur sync`, a `file://` repo), on every repave and for every upgrade after it.
-Many machines are underpowered.
+gatherd is for small old machines, and it makes each of them build every AUR
+package itself. It is also meant to repave a machine from a hotel, and it
+cannot.
 
-Measured on squirrel-zapper's 2026-09-14 repave (4 cores, 7G; journal of
-`gatherd-async.service`, build-directory and package mtimes):
+**Load.** Measured on two converges:
 
-- REST ran 23m49s, 13:46:18 to 14:10:07: 39m59s of CPU, 6.1G memory peak, swap
-  touched. The cohort spec's 2026-09-07 repave wrote `async-complete` 16 minutes
-  after session start.
-- Real compiles: `arch-update` ~4 min (cargo plus its test suite), `nowayprompt`
-  3m02s (cargo, vendored since 2026-08-21).
-- The other ~26 AUR packages repackage vendor binaries: download, extract, zstd.
-  Roughly 6–7 minutes together; `zoom` (366M) ~1 min, `claude-desktop` ~40s
-  (Anthropic's `.deb`, 172M).
-- Downloads of repo packages were about 3 minutes of task time. The run is bound
-  by CPU and memory, not network, so a faster link barely helps.
+| | squirrel-zapper repave, 2026-09-14 | atm-card re-converge, 2026-12-23 |
+|---|---|---|
+| Wall time | 23m49s | 9m06s |
+| CPU time | 39m59s | 13m26s |
+| Memory peak | 6.1G of 7G, touched swap | 10.7G |
 
-Second, and worse: **after the repave, nothing upgrades them at all.** Measured
-on this machine on 2026-11-16, `aur repo --database gatherd-aur --upgrades` listed
-15 of gatherd's AUR packages behind the AUR, among them `claude-code` 2.1.291 vs
-2.1.325, `claude-desktop` 2.9939.4 vs 5.11492.5, `autofs`, `1password`,
-`teams-for-linux-electron-bin` and `waterfox-bin`. `aur_sync_command` only runs
-inside a converge. `gatherd-needs-run` re-runs REST at boot only when the
-checkout's HEAD differs from the first line of `async-complete`. On this machine
-that file was dated Oct 6 and recorded `c9a8aef`, so any AUR freshness depends on
-unrelated gatherd commits. Whether `aur sync` on a named target that is already
-in the repo rebuilds it when the AUR is newer is UNVERIFIED.
-`arch-update` (configured `AURHelper=yay`) does not compensate: it checks AUR
-updates with `yay -Qua`, which printed nothing while those 15 were outdated.
-`pacman -Qm` lists only `anydesk-bin`, `aurutils`, `openai-codex-bin` and `pi`,
-because everything built into `gatherd-aur` belongs to a sync repo. Meanwhile
-`checkupdates` compares against that same stale database. So the
-repo's job as it stands is "install once, then freeze". Whatever this design
-picks has to own upgrades explicitly, not just first installs. On an
-underpowered machine, building those upgrades locally is the same cost as §1's
-repave, paid again every time.
+In the second, the tasks that build packages took 419 of 543 seconds, 77%. Two
+of squirrel-zapper's were real compiles (`arch-update` ~4 min, `nowayprompt`
+~3 min). The rest download a vendor binary, unpack it and compress it again.
 
-Separately, the session barrier (`gatherd-await-async`, since 4785c25) holds most
-session helpers until `async-complete`, which is written after the slow tiers.
-The first session stays sparse for the whole run.
+**Bytes.** The packages gatherd declares, resolved with `pacman -Sp` against an
+empty local database, minus `tests/base-manifest.txt`: 540 packages, 2.77 GiB.
+1.98 GiB of that is 34 AUR and vendored packages. Hardware-gated packages and
+four AUR packages not built here yet are not counted. At 5 Mbit/s that is about
+80 minutes with nothing going wrong. This is why the stick exists.
+
+**Upgrades.** Nothing upgrades AUR packages except a converge, and a converge
+only runs when gatherd's HEAD moves. On 2026-11-16, 15 were out of date.
+
+**Disk.** Nothing prunes `/var/cache/gatherd-aur`. On atm-card it is 8.4G, for
+1.98 GiB of current packages.
 
 ## 2. Goals
 
-- No machine compiles or repackages anything it could have fetched.
-- The USB stick alone is enough to bootstrap a machine (travel-repave D1). The
-  network is the other delivery of the same artifact, not a second design.
-- Packages are trusted by signature, not by who could write to a directory.
-- A missing or stale fleet repo degrades to today's behaviour, never to failure.
+- No machine being configured builds an AUR or vendored package.
+- A stick is enough to repave with no network at all.
+- Without a stick, a hotel repave still finishes, slowly, once a human has
+  signed in to Tailscale.
+- An unreachable fleet repo costs the packages it holds and nothing else.
+- Tailscale's setup and sign-in stay exactly as they are. No stored join
+  credential.
 
-## 3. Design
+## 3. Building
 
-### 3.1 The artifact
+**Host:** pet-power-plant (i7-8700B, 12 threads, 62G RAM, 360G free, KVM and QEMU
+present). It runs Mint, so builds happen in an Arch VM.
 
-One tree per architecture, exactly what Phase 4 already specifies for the stick:
-a pacman repo (`repo-add` database plus `.pkg.tar.zst`) holding the AUR and
-vendored packages, the official-repo closure the offline-core set needs, and a
-manifest stamped with the gatherd git HEAD it was built from. Packages and
-database are signed with a gatherd key.
+**VM:** the QEMU, SSH and throwaway-overlay pattern from `tests/test`, factored
+out so both use it, with more than its 4G and 2 CPUs. The base should be Arch's
+published cloud image rather than `tests/create-base`, which needs a human to
+click through Calamares.
 
-### 3.2 Building
+**A run,** nightly and on demand:
 
-One builder runs `aur sync` for everything the `*_packages` vars and vendored
-PKGBUILDs name, into that tree. Candidates (§6): CI in an Arch container, which
-Phase 5 already anticipates, or the fleet's most powerful machine on a timer.
-Underpowered machines never build.
+1. Start the VM on a fresh overlay and update it.
+2. Check out gatherd's `main`. Read the package lists from it.
+3. Copy in the current repo, then `aur sync` and `aur build` into it. Only
+   changed versions build.
+4. Copy the results out and power the VM off.
+5. On the host: sign, publish, write the manifest, and prune to two versions of
+   each package.
 
-### 3.3 Delivery
+A package that fails to build keeps its previous version, and the manifest says
+so. One failure never blocks the others.
 
-- **Stick present:** the tree on the stick.
-- **No stick:** REST downloads the same tree into a local cache first. The
-  download credential lives in the ansible vault, which is unlocked before REST
-  (`vault-complete` 13:46:43 on the repave above).
+**What gets built** is every AUR and vendored package any task can install. That
+includes the ones named inline in hardware-gated tasks today (`thinkfan`,
+`mbpfan`, `clight`, `facetimehd-dkms`, the fingerprint set). Those names move
+into `*_packages` vars so one list serves the builder, the stick and the
+playbook.
 
-Either way pacman then reads a `file://` repo, so the two deliveries share one
-install path. A package the fleet repo lacks still builds locally, as today.
+DKMS modules are still compiled on the machine, against its own kernel. They
+are small, and they cannot be prebuilt.
 
-### 3.4 Trust
+## 4. Trust
 
-The gatherd public key is installed in CORE (no network needed) and the fleet
-repo uses `SigLevel = Required`. That also retires the backlog item about
-`/var/cache/gatherd-aur` being user-writable while root installs from it.
+AUR build scripts are untrusted code. Today they run as the desktop user, on
+every machine. Here they run in a VM that holds no credentials and is thrown
+away.
 
-### 3.5 Upgrades
+- The signing key lives on the host and never enters the VM.
+- The host signs packages and the database. Machines use
+  `SigLevel = Required`. The public key ships in the gatherd repo and CORE
+  installs it.
+- A signature proves a package came from this builder. It does not prove the
+  AUR package was honest. That risk is unchanged.
+- The repo contains proprietary software (1Password, Zoom, Slack), so it is
+  never public. It is served read-only, on the home network and the tailnet
+  only.
 
-Machines upgrade AUR packages from the fleet repo too. This section originally
-said that would stop `arch-update` from "rebuilding them per machine", but as §1
-measured, nothing rebuilds them today. Upgrades are a capability this design has
-to add, not a cost it saves. Open: what triggers an upgrade on a machine (a
-timer, `arch-update` seeing the fleet repo as an ordinary sync repo, or both),
-and, until the fleet repo exists, whether a periodic
-`aur sync --upgrades` on each machine is an acceptable stopgap, given that §1 says
-it costs underpowered machines the most.
+## 5. Delivery
 
-### 3.6 A third level
+### 5.1 One repo, several servers
 
-`async-complete` currently marks both "the session can start" and "everything is
-installed". Split them: a sentinel before the slow plays releases the barrier,
-and helpers whose subject is a slow package (PIA and LocalSend trays, the
-`arch-update` tray) move to `start_when <command>`. Independent of the fleet
-repo, and cheaper, but the fleet repo shrinks what is left to wait for.
+`pacman.conf` gets one `[gatherd-fleet]` repo whose servers are tried in order:
 
-## 4. Constraints
+1. the stick
+2. pet-power-plant on the home network
+3. pet-power-plant over Tailscale
+4. a local directory that always exists, holding the last database fetched
 
-- **Hosting must be private.** 1Password, Zoom, Slack, JetBrains Toolbox, PIA and
-  the Claude desktop app are proprietary; publishing their repackaged binaries
-  (a public GitHub release, say) is redistribution. A home server fails D9 once
-  travelling.
-- **Hardware-gated packages belong on the stick too.** `broadcom-wl-dkms` is the
-  WiFi driver for 802.11ac Broadcom Macs (`has_broadcom_wl`, fb4f940), and today
-  it installs in REST from the network. squirrel-zapper only got it because a USB
-  Ethernet adapter was plugged in; a MacBook Air has no Ethernet port, so without
-  the stick it can never download the driver that would bring its network up.
-  `gatherd-check-package-tiers` currently exempts hardware-gated packages because
-  "a generic cache stick cannot predict" them; for a package that provides the
-  network, the stick has to carry it anyway. EndeavourOS reached the same place:
-  its ISO's `run_before_squashfs.sh` (endeavouros-team/EndeavourOS-ISO 60444ea,
-  read, not run) pre-downloads `broadcom-wl-dkms` into the image.
+The fourth is required. Measured 2026-12-25 with pacman 7.1.0, with scratch
+configs and databases: when a repo's only server is a missing `file://`
+directory, `pacman -Sy` exits 1 with "failed to synchronize all databases". When
+a second, working server follows it, `-Sy` prints an error for the first and
+exits 0. Without a server that always answers, an unplugged stick would break
+every pacman operation on the machine.
 
-## 5. Unmeasured
+### 5.2 The stick
 
-- How pacman behaves with a `file://` Server whose directory is absent (no stick).
-- CI container limits for the largest packages (`zoom` is 366M).
-- Whether `arch-update-bin` (AUR 4.4.0, same version as `arch-update`) is an
-  acceptable substitute in the meantime.
+One command on pet-power-plant writes it:
 
-## 6. Open decisions
+- the fleet repo
+- the official packages gatherd needs beyond the base install, with a snapshot
+  of the official databases they came from, so versions agree with each other
+- the Ansible collections, the dotfiles repo, and the handful of files REST
+  downloads directly (web app icons, Vencord, git-built drivers)
+- a manifest: gatherd's HEAD, the build date, and every package version
 
-1. **Builder.** CI, or a fleet machine. Undecided as of 2026-09-15.
+It is about 3 GiB. Hardware-gated packages are included, above all
+`broadcom-wl-dkms` and what it needs to compile. A MacBook Air has no Ethernet
+port, so without the stick it cannot download the driver for its own WiFi.
 
-Settled 2026-09-15: **x86_64 only.** aarch64 is out of scope for now, though
-`rest_slow_x86_packages` anticipates it; keep the tree's path per-architecture so
-adding it later is another build, not a redesign.
+The filesystem must be ext4, labelled `GATHERD`. Package filenames can contain
+a colon (`waterfox-bin-1:6.7.10-1`), which FAT and exFAT do not allow. On a
+Ventoy stick this means a separate partition.
+
+It holds no secrets. The vault stays encrypted and its password stays memorized.
+
+### 5.3 No stick, away from home
+
+1. REST installs everything from the official repos, `tailscale` included. The
+   fleet packages are recorded as "not available yet", one failed tier.
+2. The run ends, so the session barrier releases and the Tailscale sign-in page
+   opens. `gatherd-await-async` already releases on a failed run.
+3. The human signs in to Apple and Tailscale.
+4. While fleet packages are missing, a small timer checks whether the repo is
+   reachable. When it is, it starts `gatherd-async.service` again. The timer
+   turns itself off once nothing is missing.
+
+**This needs a browser that can handle Apple's sign-in.** Helium and Waterfox
+both come from the fleet repo, which leaves NetSurf. See §9.
+
+### 5.4 If nothing is reachable
+
+REST finishes everything else and lists what is missing in the post-setup notes.
+It never builds locally by itself. `gatherd-build-locally <package>` does it on
+request, so pet-power-plant being off is slow rather than fatal.
+
+## 6. Upgrades
+
+To pacman, `[gatherd-fleet]` is an ordinary repo, so `arch-update` should offer
+AUR upgrades beside official ones. To be verified. The builder's nightly run is
+what keeps them fresh. The post-setup notes warn when the manifest is over a
+week old, which is also how a broken builder gets noticed.
+
+## 7. Keeping the load down
+
+- **Gate:** once migrated, no task reachable from a playbook may run `aur sync`,
+  `aur build` or `makepkg`. A new check enforces it, and
+  `gatherd-check-aur-deps` moves to guarding the builder.
+- **Budget:** `tests/test` records REST's CPU time and memory peak and fails
+  above a limit, set from the first run after migration.
+- **Toolchains:** `rust`, `go`, `cmake`, `meson` and similar build dependencies
+  leave the machines wherever nothing else wants them.
+- **Inventory:** what is still heavy after this is measured on the weakest
+  machine, the T60 or the MacBook Air, and each item is dropped, prebuilt or
+  made opt-in.
+- **Migration:** machines drop `[gatherd-aur]` and its cache, with entries in
+  `MIGRATIONS.md`.
+
+## 8. Order
+
+Each step is useful alone and gets its own plan.
+
+1. **Builder:** VM, nightly run, signing, manifest.
+2. **Home and Tailscale delivery:** the repo in `pacman.conf`, REST installing
+   from it, the retry timer, the gate. This is the step that fixes the load.
+3. **The stick.**
+4. **Real connectivity:** `robust-convergence` Task 4, so REST waits out a
+   captive portal instead of failing behind it.
+5. **Inventory and budget.**
+
+## 9. Open decision
+
+**The browser for a stick-less Tailscale sign-in.** Recommended: install
+`firefox` from `[extra]`, only when REST finds the fleet repo unreachable. It
+changes nothing about Tailscale and needs no second device. The alternative is
+to open the sign-in link on a phone, which breaks travel-repave's "one machine"
+rule.
+
+## 10. To measure before relying on it
+
+- How long pacman stalls on a network server that does not answer, as opposed to
+  a missing directory. If it is long, REST probes first and lists only the
+  servers that answer.
+- Whether official databases from the stick, older than the installed base,
+  cause partial-upgrade trouble.
+- Whether a stick mounts before REST on real hardware.
+- Whether Arch's cloud image boots under pet-power-plant's QEMU unattended.
+- What address pet-power-plant has on the tailnet that is stable enough to
+  write into `pacman.conf`.
+
+## 11. Settled
+
+- 2026-09-15: x86_64 only. Paths stay per-architecture.
+- 2026-12-25: the builder is a VM on pet-power-plant, not CI.
+- 2026-12-25: stick, then home network, then Tailscale after a manual sign-in.
+- 2026-12-25: gatherd does not automate joining Tailscale.
+- Splitting `async-complete` so the session starts before the slow tiers (§3.6
+  of the first draft) is dropped from this spec. Revisit it if REST is still
+  slow once nothing builds.

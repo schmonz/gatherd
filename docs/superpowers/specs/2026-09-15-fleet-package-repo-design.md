@@ -8,7 +8,7 @@ install path.
 **Status:** For review. Not implemented.
 **Supersedes:** Task 5 (offline USB cache) of
 `plans/2026-06-29-robust-convergence.md`. Task 4 (real connectivity) stays there
-and is step 4 of §8.
+and is part of step 2 of §8.
 **Related:** `specs/2026-06-29-travel-repave-design.md` (D1, D2, D3, D9),
 `specs/2026-09-07-first-login-cohort-design.md` (the session barrier),
 `plans/TODO.md` "gatherd must not have big, slow, resource-intensive steps".
@@ -37,7 +37,8 @@ of squirrel-zapper's were real compiles (`arch-update` ~4 min, `nowayprompt`
 empty local database, minus `tests/base-manifest.txt`: 540 packages, 2.77 GiB.
 1.98 GiB of that is 34 AUR and vendored packages. Hardware-gated packages and
 four AUR packages not built here yet are not counted. At 5 Mbit/s that is about
-80 minutes with nothing going wrong. This is why the stick exists.
+80 minutes with nothing going wrong. The base install before it is another 891
+packages, 1.69 GiB at current sizes. This is why the stick exists.
 
 **Upgrades.** Nothing upgrades AUR packages except a converge, and a converge
 only runs when gatherd's HEAD moves. On 2026-11-16, 15 were out of date.
@@ -47,13 +48,20 @@ only runs when gatherd's HEAD moves. On 2026-11-16, 15 were out of date.
 
 ## 2. Goals
 
-- No machine being configured builds an AUR or vendored package.
-- A stick is enough to repave with no network at all.
+- No converge builds an AUR or vendored package. A human can still ask for one
+  (§5.5).
+- With a stick, a repave needs only a trickle of network: package databases,
+  whatever changed since the stick was written, and the small direct downloads.
 - Without a stick, a hotel repave still finishes, slowly, once a human has
   signed in to Tailscale.
 - An unreachable fleet repo costs the packages it holds and nothing else.
 - Tailscale's setup and sign-in stay exactly as they are. No stored join
   credential.
+
+**Not a goal yet: a repave with no network at all.** The EndeavourOS install is
+the online one, and `postinstall` then fetches the Sway setup script, clones
+gatherd and runs `pacman -Syu`, all before gatherd exists. Closing that belongs
+to `plans/2026-06-29-arch-bootstrap-migration.md`, which owns the installer.
 
 ## 3. Building
 
@@ -78,6 +86,15 @@ click through Calamares.
 A package that fails to build keeps its previous version, and the manifest says
 so. One failure never blocks the others.
 
+An unchanged version still has to be rebuilt when a library it links against
+changes, or every machine gets the same broken package. Before publishing, the
+builder installs the set in the VM and runs the `gatherd-assert-sonames` check on
+it. A package that fails is rebuilt, and held back if it still fails. A rebuild
+raises `pkgrel` (`-1` becomes `-1.1`), because pacman and the stick both compare
+versions, and would otherwise keep the broken one. Packages tied to another
+package's exact build, as Mavernix's plugins are to Wayfire's, are rebuilt
+whenever that package changes.
+
 **What gets built** is every AUR and vendored package any task can install. That
 includes the ones named inline in hardware-gated tasks today (`thinkfan`,
 `mbpfan`, `clight`, `facetimehd-dkms`, the fingerprint set). Those names move
@@ -94,9 +111,11 @@ every machine. Here they run in a VM that holds no credentials and is thrown
 away.
 
 - The signing key lives on the host and never enters the VM.
-- The host signs packages and the database. Machines use
-  `SigLevel = Required`. The public key ships in the gatherd repo and CORE
-  installs it.
+- The host signs every package and the manifest. The public key ships in the
+  gatherd repo and CORE installs it.
+- pacman checks each package's signature (`SigLevel = PackageRequired
+  DatabaseOptional`). The database is made on the machine, by root, so it is not
+  signed.
 - A signature proves a package came from this builder. It does not prove the
   AUR package was honest. That risk is unchanged.
 - The repo contains proprietary software (1Password, Zoom, Slack), so it is
@@ -105,70 +124,121 @@ away.
 
 ## 5. Delivery
 
-### 5.1 One repo, several servers
+### 5.1 gatherd fetches, pacman only reads a local directory
 
-`pacman.conf` gets one `[gatherd-fleet]` repo whose servers are tried in order:
+`[gatherd-fleet]` has one server, `file:///var/cache/gatherd-fleet`. CORE creates
+it, root-owned, with an empty database. `gatherd-fetch-fleet` fills it:
 
-1. the stick
-2. pet-power-plant on the home network
-3. pet-power-plant over Tailscale
-4. a local directory that always exists, holding the last database fetched
+1. Ask each source for its signed manifest: the stick, pet-power-plant on the
+   home network, pet-power-plant over Tailscale. Short timeouts. A manifest that
+   does not verify counts as no answer, so a captive portal's login page is
+   never mistaken for a repo.
+2. During a repave with a stick, use the stick's manifest, even if the network
+   has a newer one. Otherwise use the newest, and fall back to the stick's
+   version of a package whose download fails.
+3. Download only the packages this machine wants and does not have. Check each
+   against the hash in the manifest and its signature.
+4. `repo-add` what arrived, then bring pacman's own copy of the database up to
+   date. Delete a superseded package only once that copy no longer names it.
 
-The fourth is required. Measured 2026-12-25 with pacman 7.1.0, with scratch
-configs and databases: when a repo's only server is a missing `file://`
-directory, `pacman -Sy` exits 1 with "failed to synchronize all databases". When
-a second, working server follows it, `-Sy` prints an error for the first and
-exits 0. Without a server that always answers, an unplugged stick would break
-every pacman operation on the machine.
+Step 4 matters because pacman reads its own copy, not the repo's.
+`roles/system/tasks/aurutils.yml` records what a missing or stale copy does today,
+and its repair logic moves here. The whole sequence holds a lock, and waits for
+any running pacman, so the timer and a converge cannot interleave.
+
+The local database therefore never names a package that is not on disk. That
+matters because pacman treats a broken repo as everyone's problem. Measured with
+pacman 7.1.0 in scratch configs: `-Sy` exits 1 for all repos when one repo's only
+server is a missing directory, or when a server answers with an HTML page. When a
+database lists an upgrade whose file is unreachable, `-Syu` upgrades nothing.
+Listing the stick and network as pacman servers directly was rejected for these
+reasons. Also measured: an empty unsigned local database refreshes with exit 0, a
+signed package installs from such a repo's directory, and an unsigned one is
+refused.
 
 ### 5.2 The stick
 
 One command on pet-power-plant writes it:
 
-- the fleet repo
-- the official packages gatherd needs beyond the base install, with a snapshot
-  of the official databases they came from, so versions agree with each other
-- the Ansible collections, the dotfiles repo, and the handful of files REST
-  downloads directly (web app icons, Vencord, git-built drivers)
-- a manifest: gatherd's HEAD, the build date, and every package version
+- the fleet packages and their signed manifest
+- every official package gatherd installs, base system included, as a pacman
+  cache
+- the dotfiles repo and the files REST downloads directly (web app icons,
+  Vencord, git-built drivers)
 
-It is about 3 GiB. Hardware-gated packages are included, above all
-`broadcom-wl-dkms` and what it needs to compile. A MacBook Air has no Ethernet
-port, so without the stick it cannot download the driver for its own WiFi.
+Official packages are used as an extra pacman `CacheDir`, not as a repo. pacman
+still reads current databases from the network, takes a file from the stick when
+its version is current, and downloads only what has changed. The stick can be
+old without causing a partial upgrade.
 
-The filesystem must be ext4, labelled `GATHERD`. Package filenames can contain
-a colon (`waterfox-bin-1:6.7.10-1`), which FAT and exFAT do not allow. On a
-Ventoy stick this means a separate partition.
+It is about 5 GiB. Hardware-gated packages are included. It is worth rewriting
+just before a trip: the older it is, the more official packages have moved on and
+must be downloaded.
+
+The filesystem must be ext4, labelled `GATHERD`. Package filenames can contain a
+colon (`waterfox-bin-1:6.7.10-1`), which FAT and exFAT do not allow. On a Ventoy
+stick this means a separate partition.
 
 It holds no secrets. The vault stays encrypted and its password stays memorized.
 
-### 5.3 No stick, away from home
+### 5.3 REST's order
 
-1. REST installs everything from the official repos, `tailscale` included. The
-   fleet packages are recorded as "not available yet", one failed tier.
-2. The run ends, so the session barrier releases and the Tailscale sign-in page
-   opens. `gatherd-await-async` already releases on a failed run.
-3. The human signs in to Apple and Tailscale.
-4. While fleet packages are missing, a small timer checks whether the repo is
-   reachable. When it is, it starts `gatherd-async.service` again. The timer
-   turns itself off once nothing is missing.
+Fleet packages are installed today in the middle of the system, hardware, aur,
+thinkfan and slow tiers, and a failure skips the rest of its tier. In
+`roles/system/tasks/rest.yml` the vendored build comes before "Start
+tailscaled", so a missing package would stop the Tailscale sign-in that is
+needed to fetch it.
 
-**This needs a browser that can handle Apple's sign-in.** Helium and Waterfox
-both come from the fleet repo, which leaves NetSurf, so REST installs Firefox
-first. See §9.
+All fleet installs therefore move to tiers of their own, after everything that
+needs only official packages. Each fleet
+package installs independently, so one that is missing costs only itself and the
+tasks that configure it.
 
-### 5.4 If nothing is reachable
+### 5.4 No stick, away from home
+
+1. REST waits for real connectivity, then installs everything from the official
+   repos and starts tailscaled. Each missing fleet package counts as a failed
+   tier, so `async-complete` is not written and the next start really runs.
+2. The run ends, so the session barrier releases (`gatherd-await-async` already
+   releases on a failed run) and the Tailscale sign-in page opens.
+3. The human signs in to Apple and Tailscale, in Firefox (§9).
+4. While `async-complete` is missing, a small timer retries REST when something
+   has changed: connectivity became real, or a package source started answering.
+   This also covers a run that died halfway behind a portal. It turns itself off
+   once REST completes.
+5. When that run finishes, a notification asks the human to log out and in.
+   Session helpers start once per login, so the ones whose packages were missing
+   (1Password, PIA, trays, the polkit agent) need a new session.
+
+The post-setup notes say to set up 1Password before Tailscale. On this path
+1Password is one of the missing packages, so the notes must reverse the order and
+say to type the password.
+
+"Real connectivity" means the check URL answers 204 with no body. The sketch in
+`robust-convergence` Task 4 accepts any successful answer, which a portal's own
+login page satisfies.
+
+### 5.5 If nothing is reachable
 
 REST finishes everything else and lists what is missing in the post-setup notes.
 It never builds locally by itself. `gatherd-build-locally <package>` does it on
 request, so pet-power-plant being off is slow rather than fatal.
 
+### 5.6 Macs whose WiFi needs a driver
+
+On a Mac with `has_broadcom_wl` hardware, REST installs the WiFi driver over the
+network that the driver provides. No ordering inside REST fixes that. The live
+installer does have working WiFi, so `postinstall` detects the card and installs
+`broadcom-wl-dkms` then. REST's existing task stays as the check that `wl`
+claimed the card.
+
 ## 6. Upgrades
 
-To pacman, `[gatherd-fleet]` is an ordinary repo, so `arch-update` should offer
-AUR upgrades beside official ones. To be verified. The builder's nightly run is
-what keeps them fresh. The post-setup notes warn when the manifest is over a
-week old, which is also how a broken builder gets noticed.
+A daily timer runs `gatherd-fetch-fleet`. New versions land in the local repo,
+where `arch-update` should offer them beside official upgrades. To be verified.
+Away from home without Tailscale nothing new arrives, and official upgrades carry
+on unaffected. The post-setup notes warn when the manifest is over a week old,
+which is also how a broken builder gets noticed.
 
 ## 7. Keeping the load down
 
@@ -190,31 +260,41 @@ week old, which is also how a broken builder gets noticed.
 Each step is useful alone and gets its own plan.
 
 1. **Builder:** VM, nightly run, signing, manifest.
-2. **Home and Tailscale delivery:** the repo in `pacman.conf`, REST installing
-   from it, the retry timer, the gate. This is the step that fixes the load.
+2. **Home and Tailscale delivery:** `gatherd-fetch-fleet`, REST's new order,
+   Firefox and the WiFi driver in `postinstall`, the real-connectivity check
+   (`robust-convergence` Task 4), the retry timer, the gate. This is the step
+   that fixes the load.
 3. **The stick.**
-4. **Real connectivity:** `robust-convergence` Task 4, so REST waits out a
-   captive portal instead of failing behind it.
-5. **Inventory and budget.**
+4. **Inventory and budget.** Independent, any time after step 2.
 
-## 9. The browser for a stick-less sign-in
+The Arch installer (`plans/2026-06-29-arch-bootstrap-migration.md`) follows the
+stick, so that it can use the stick for the base install. Artix follows that.
 
-REST installs `firefox` from `[extra]` (88 MiB), only when it finds the fleet
-repo unreachable. It changes nothing about Tailscale and needs no second device.
-Opening the sign-in link on a phone was rejected: it breaks travel-repave's "one
-machine" rule.
+## 9. The browser on a fresh machine
+
+The base image has no browser (`scripts/gatherd-prompt-captiveportal` records
+the measurement), and Helium, Waterfox and captive-browser are all fleet
+packages. A fresh machine needs one twice: to clear a captive portal before REST
+can download anything, and to sign in to Tailscale.
+
+So `postinstall` installs `firefox` from `[extra]` (88 MiB), while the installer
+still has a network. The captive-portal watcher opens Firefox when
+captive-browser is missing. REST's existing "Remove firefox" task runs only once
+Helium is installed. `xdg-open` already falls back to Firefox when the default,
+`helium.desktop`, is absent (tested 2026-12-25 with stub desktop files). Opening the sign-in link on a phone was rejected: it breaks
+travel-repave's "one machine" rule.
 
 ## 10. To measure before relying on it
 
-- How long pacman stalls on a network server that does not answer, as opposed to
-  a missing directory. If it is long, REST probes first and lists only the
-  servers that answer.
-- Whether official databases from the stick, older than the installed base,
-  cause partial-upgrade trouble.
+- That pacman uses a file from a second, read-only `CacheDir` instead of
+  downloading it.
 - Whether a stick mounts before REST on real hardware.
 - Whether Arch's cloud image boots under pet-power-plant's QEMU unattended.
 - What address pet-power-plant has on the tailnet that is stable enough to
-  write into `pacman.conf`.
+  write into gatherd.
+- Whether the DKMS build for `wl` succeeds inside the installer's chroot, where
+  the running kernel is the ISO's.
+- Whether Firefox gets through Apple's sign-in to Tailscale on a fresh machine.
 
 ## 11. Settled
 
@@ -223,6 +303,8 @@ machine" rule.
 - 2026-12-25: stick, then home network, then Tailscale after a manual sign-in.
 - 2026-12-25: gatherd does not automate joining Tailscale.
 - 2026-12-25: Firefox, not a phone, for the stick-less sign-in.
+- 2026-12-25: after adversarial reviews by Claude and Codex, pacman reads only a local directory,
+  fleet installs get their own tiers, and Firefox arrives in `postinstall`.
 - Splitting `async-complete` so the session starts before the slow tiers (§3.6
   of the first draft) is dropped from this spec. Revisit it if REST is still
   slow once nothing builds.

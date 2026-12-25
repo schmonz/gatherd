@@ -542,6 +542,8 @@ git commit -m "Phase 3: REST waits for real connectivity, surviving captive port
 
 ## Task 5: Phase 4 — Offline USB cache feeds REST
 
+**Superseded** by `specs/2026-09-15-fleet-package-repo-design.md`. Do not implement from here.
+
 *Independent; bolts onto the now-isolated REST tier. Subsumes the TODO "USB package mirror" + "travel-repave behind a captive portal" items; the same stick can carry the Broadcom `wl` driver from `ARTIX.md` Step 2.*
 
 **Files:**

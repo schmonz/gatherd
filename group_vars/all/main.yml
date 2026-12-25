@@ -451,10 +451,15 @@ aur_repo_dir: /var/cache/gatherd-aur
 #   --makepkg-args --skippgpcheck   what the old kewlfft.aur.aur tasks passed
 #                 as `--mflags --skippgpcheck`. The value is comma-separated if
 #                 more are ever needed.
+#   --cleanbuild  delete $srcdir before building. makepkg otherwise reuses it
+#                 across versions, and a PKGBUILD with a fixed build directory
+#                 gets the last version's. Measured 2026-12-25: mavernix 0.8.2
+#                 over 0.6.2's leftovers fails, because meson 1.13.1 refuses a
+#                 directory that 1.12.1 configured; with this flag it builds.
 # Append package names to this.
 aur_sync_command: >-
   aur sync --database {{ aur_repo_name }}
-  --no-view --no-confirm --no-sync
+  --no-view --no-confirm --no-sync --cleanbuild
   --makepkg-args --skippgpcheck
 
 # The one way this repo builds a vendored PKGBUILD (packaging/<pkg>/). Run in a
@@ -465,6 +470,7 @@ aur_sync_command: >-
 #   --no-sync     build and repo-add only; root installs by name afterwards
 #   --noconfirm   makepkg --noconfirm
 #   --margs --skippgpcheck   what aur_sync_command passes
+#   --cleanbuild  as in aur_sync_command; these build directories persist too
 #   --new         repo-add -n. A skipped build still runs repo-add on the
 #                 package it skipped, which rewrites the database with a fresh
 #                 mtime in every entry, so the next converge's checksum
@@ -477,7 +483,7 @@ aur_sync_command: >-
 # package" on stderr, which is what changed_when keys on.
 aur_build_command: >-
   aur build --database {{ aur_repo_name }}
-  --no-sync --noconfirm --new --margs --skippgpcheck
+  --no-sync --noconfirm --new --cleanbuild --margs --skippgpcheck
 
 # aur-sync passes --syncdeps to aur-build unconditionally and offers no flag to
 # stop it, so makepkg still tries to resolve dependencies. With everything it

@@ -9,7 +9,10 @@
 # Needs KVM and what fleet/install checks for. Run it on the fleet builder, from
 # a clone (not a worktree: the VM needs a .git it can use).
 #
-# Usage: tests/vm-converge [--rebuild-base] <scenario>...
+# --small gives the VM 2 CPUs, 2G of memory and 1G of swap, about what gatherd is
+# for. Scenarios that measure leave their figures in $DIR/measured/.
+#
+# Usage: tests/vm-converge [--rebuild-base] [--small] <scenario>...
 #        tests/vm-converge --list
 set -u
 # sort and comm must agree on an order, whatever the caller's locale.
@@ -23,6 +26,7 @@ BASE_MAX_AGE=14
 # shellcheck source=fleet/vm.sh
 . "$REPO/fleet/vm.sh"
 
+SMALL=no
 FAILED=0
 RX=0
 RECEIVED=0
@@ -68,11 +72,16 @@ boot() { # a machine as postinstall leaves it, with this commit deployed
     RUN=$(mktemp -d "$DIR/runs/converge-$1-XXXX")
     cp "$BASE.key" "$RUN/key"; cp "$BASE.key.pub" "$RUN/key.pub"
     VM_EXTRA+=(-monitor "unix:$RUN/monitor,server,nowait")
+    if [ "$SMALL" = yes ]; then VM_CPUS=2 VM_MEM=2048; fi
     VM_DISK=80G vm_start "$BASE" "$RUN" || die "the VM did not start"
     # What postinstall's own -Syu does. Then a reboot, or the running kernel's
     # modules are gone from the disk.
     in_vm 'pacman -Syu --noconfirm >/dev/null 2>&1 && rm -rf /var/cache/pacman/pkg/*' || die "cannot upgrade the base"
     deploy "$REPO"
+    if [ "$SMALL" = yes ]; then
+        in_vm 'btrfs filesystem mkswapfile --size 1g /swapfile && echo "/swapfile none swap defaults 0 0" >> /etc/fstab' >/dev/null ||
+            die "cannot add swap"
+    fi
     restart
 }
 
@@ -111,7 +120,7 @@ core() { # CORE, as gatherd.service runs it, but whatever is on the screen
     RX=$(received)
     in_vm "systemd-run -q --wait --unit=site-core --collect \
         -p WorkingDirectory=/usr/local/lib/gatherd -p MemoryAccounting=yes \
-        --setenv=HOME=/root --setenv=LANG=C.UTF-8 \
+        --setenv=HOME=/root --setenv=LANG=C.UTF-8 ${MEASURE_CORE:-} \
         -p StandardOutput=file:$log -p StandardError=file:$log.err \
         ansible-playbook -e sway_guard_override=true site-core.yml"
     rc=$?
@@ -403,6 +412,57 @@ asked_for() { # how many GETs matching this the fleet server had
     cat "$RUN"/server.*.err 2>/dev/null | grep -c "GET /$1" || true
 }
 
+scenario_budget() { # measure a fresh converge, and hold it to tests/budget.json
+    boot budget
+    fleet_at "$(serve_fleet)"
+    measure
+    assert "CORE converges" core
+    assert "REST converges" rest
+    measured
+    assert "it is within budget" "$REPO/tests/lib/check-budget" "$MEASURED" "$REPO/tests/budget.json"
+}
+
+measure() { # have CORE and REST record what every task costs
+    local plugin='ANSIBLE_CALLBACK_PLUGINS=/usr/local/lib/gatherd/tests/lib/callbacks'
+    local enabled='ANSIBLE_CALLBACKS_ENABLED=ansible.posix.profile_tasks,measure_converge'
+    MEASURE_CORE="--setenv=$plugin --setenv=$enabled --setenv=MEASURE_CONVERGE=/root/measured.core -p IOAccounting=yes"
+    in_vm "mkdir -p /run/systemd/system/gatherd-async.service.d && cat > /run/systemd/system/gatherd-async.service.d/measure.conf <<CONF
+[Service]
+IOAccounting=yes
+Environment=$plugin $enabled MEASURE_CONVERGE=/root/measured.rest
+CONF"
+}
+
+others() { in_vm "systemctl show '*.service' '*.slice' -p Id -p CPUUsageNSec | grep ."; }
+
+measured() { # gather the figures, and what else the machine did once REST ended
+    MEASURED="$DIR/measured/$(git -C "$REPO" rev-parse --short HEAD)-$([ "$SMALL" = yes ] && echo small || echo full).json"
+    mkdir -p "$DIR/measured"
+    MEASURE_CORE=
+    others > "$RUN/others.before"
+    vm_pull root:/root/measured.core "$RUN/" && vm_pull root:/root/measured.rest "$RUN/" || die "nothing was measured"
+    echo "     watching for ten minutes what goes on afterwards"
+    sleep 600
+    others > "$RUN/others.after"
+    python3 - "$RUN" "$(in_vm "df --output=used -B1 / | tail -1")" > "$MEASURED" <<'PY'
+import json, re, sys
+from pathlib import Path
+run = Path(sys.argv[1])
+units = {}
+for unit in ('core', 'rest'):
+    rows = [json.loads(line) for line in (run / f'measured.{unit}').read_text().splitlines()]
+    units[unit] = {'tasks': [r for r in rows if 'task' in r], 'total': next((r for r in rows if 'total' in r), {})}
+def usage(name):
+    return {unit: int(ns) for unit, ns in re.findall(r'CPUUsageNSec=(\d+)\nId=(\S+)|Id=(\S+)\nCPUUsageNSec=(\d+)', (run / name).read_text()) and
+            [(a[1] or a[2], a[0] or a[3]) for a in re.findall(r'CPUUsageNSec=(\d+)\nId=(\S+)|Id=(\S+)\nCPUUsageNSec=(\d+)', (run / name).read_text())]}
+before, after = usage('others.before'), usage('others.after')
+later = {u: round((ns - before.get(u, 0)) / 1e9, 1) for u, ns in after.items() if ns - before.get(u, 0) > 1e9}
+print(json.dumps({'units': units, 'afterwards_cpu_seconds': dict(sorted(later.items(), key=lambda i: -i[1])),
+                  'disk_used': int(sys.argv[2])}, indent=1))
+PY
+    echo "     figures in $MEASURED"
+}
+
 scenario_migrate() { # a machine that used to build its own packages
     boot migrate
     # The last commit before delivery, with short lists: what matters is having
@@ -468,10 +528,14 @@ print(*g[\"rest_packages\"], *g[\"rest_slow_packages\"], *g[\"rest_slow_x86_pack
 scenarios() { sed -n 's/^scenario_\([a-z_]*\)() { # \(.*\)/\1\t\2/p' "$0"; }
 
 rebuild=no
-case "${1:-}" in
---list) scenarios; exit 0 ;;
---rebuild-base) rebuild=yes; shift ;;
-esac
+while :; do
+    case "${1:-}" in
+    --list) scenarios; exit 0 ;;
+    --rebuild-base) rebuild=yes; shift ;;
+    --small) SMALL=yes; shift ;;
+    *) break ;;
+    esac
+done
 [ $# -gt 0 ] || { echo "usage: $0 [--rebuild-base] <scenario>..., from:" >&2; scenarios >&2; exit 2; }
 for name in "$@"; do
     declare -F "scenario_$name" >/dev/null || die "no scenario called $name"

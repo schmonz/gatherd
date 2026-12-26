@@ -17,8 +17,10 @@ beside its final name and renamed, so being killed at any point leaves a working
 repository and the next run picks up from there.
 
 Usage: gatherd-fetch-fleet [--stick DIR] [--want NAME...]
-         Fetch the current version of every wanted package. Names given with
-         --want are remembered. Exit 0 if all are at hand, 3 if some are not,
+         Fetch the current version of every wanted package. --want names all of
+         them, and is remembered; without it, they are the ones from last time.
+         Whatever is installed stays wanted, or it would get no more upgrades.
+         Exit 0 if all are at hand, 3 if some are not,
          with their names on stdout.
        gatherd-fetch-fleet --check
          Print the first source with a valid manifest, and its date. Exit 0, or 3
@@ -211,11 +213,14 @@ def on_disk():
     return found
 
 
-def rebuild(packages):
-    """Make the database name exactly one version of each package on the disk."""
+def rebuild(packages, wanted):
+    """Make the database name exactly one version of each package worth keeping on the disk."""
     database = CACHE / DATABASE
     now, keep = listed(database), {}
     for name, files in on_disk().items():
+        # Let go only of what could be fetched again.
+        if name not in wanted and name in packages:
+            continue
         current = packages.get(name, {}).get('filename')
         keep[name] = next((f for f in (current, now.get(name)) if f in files), files[-1])
     if keep != now or not database.exists():
@@ -306,12 +311,18 @@ def remember(names):
     settle(partial, CACHE / 'wanted')
 
 
+def installed():
+    return {path.name.rsplit('-', 2)[0] for path in (PACMAN / 'local').iterdir()}
+
+
 def fetch(args, keys, scratch):
     remembered = CACHE / 'wanted'
     wanted = remembered.read_text().split() if remembered.exists() else []
-    if set(args.want) - set(wanted):
-        wanted = sorted({*wanted, *args.want})
-        remember(wanted)
+    if args.want:
+        still = sorted({*args.want, *installed().intersection(wanted)})
+        if still != wanted:
+            wanted = still
+            remember(wanted)
     for leftover in CACHE.glob('*.part'):
         leftover.unlink()
 
@@ -343,7 +354,7 @@ def fetch(args, keys, scratch):
     stop_before('database')
 
     try:
-        keep = rebuild(packages)
+        keep = rebuild(packages, wanted)
         stop_before('sync')
         tell_pacman()
         prune(keep)
@@ -355,9 +366,8 @@ def fetch(args, keys, scratch):
     if chosen:
         # Something neither published nor installed was a name gatherd has since
         # dropped. Say so once, and stop asking.
-        installed = {path.name.rsplit('-', 2)[0] for path in (PACMAN / 'local').iterdir()}
         gone = [name for name in missing if name not in packages and
-                name not in args.want and name not in installed]
+                name not in args.want and name not in installed()]
         if gone:
             remember(n for n in wanted if n not in gone)
     print(*missing, sep='\n', end='\n' if missing else '')

@@ -153,7 +153,15 @@ check('and nothing else is fetched', m.files() == [fname('one', '1-1'), fname('t
 check('their signatures come too', (m.cache / (fname('one', '1-1') + '.sig')).exists())
 m.want('one', 'two')
 check('a second run downloads nothing again', fleet.asked(fname('one', '1-1')) == 1)
-check('earlier wants are remembered', m.want('three') == 0 and len(m.files()) == 3)
+m.want('one', 'two', 'three')
+other = Machine(url)
+other.want('one', 'two', 'three')
+(other.db / 'local/three-1-1').mkdir()
+check('what is installed stays wanted', other.want('one', 'two') == 0 and len(other.files()) == 3, other.files())
+(other.db / 'local/three-1-1').rmdir()
+check('what is neither asked for any more nor installed does not', other.want('two') == 0 and
+      other.files() == [fname('two', '1:1-1')], other.files())
+check('nor does it come back by itself', other.fetch() == 0 and other.files() == [fname('two', '1:1-1')], other.files())
 check('files are readable by pacman\'s download user',
       all(p.stat().st_mode & 0o044 == 0o044 for p in m.cache.iterdir()))
 
@@ -271,7 +279,7 @@ fleet.publish(('big', '1-1'), ('small', '1-1'))
 m = Machine(fleet.serve())
 m.want('small')
 inside = (f'mount -t tmpfs -o size=4m none {m.dir}/full && cp -a {m.cache}/. {m.dir}/full/ && '
-          f'{{ {SCRIPT} --want big; echo "rc=$?"; ls {m.dir}/full; }}')
+          f'{{ {SCRIPT} --want small big; echo "rc=$?"; ls {m.dir}/full; }}')
 done = subprocess.run(['unshare', '-rm', 'sh', '-c', f'mkdir {m.dir}/full; {inside}'], capture_output=True, text=True,
                       env={**m.env(), 'GATHERD_FLEET_CACHE': f'{m.dir}/full'})
 check('a full disk: missing, not broken', 'rc=3' in done.stdout and fname('small', '1-1') in done.stdout and

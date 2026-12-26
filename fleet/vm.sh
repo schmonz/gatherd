@@ -155,7 +155,8 @@ vm_start() {
         VM_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
         : > "$VM_RUN/console.$attempt.log"
         "$VM_QEMU" -enable-kvm -cpu host -m "$VM_MEM" -smp "$VM_CPUS" \
-            -drive "file=$VM_RUN/disk.qcow2,if=virtio" \
+            -drive "file=$VM_RUN/disk.qcow2,if=none,id=root" \
+            -device virtio-blk-pci,drive=root,bootindex=0 \
             -drive "file=$VM_RUN/seed.iso,media=cdrom" \
             -nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$VM_PORT-:22" \
             "${VM_EXTRA[@]}" -display none -serial "file:$VM_RUN/console.$attempt.log" \

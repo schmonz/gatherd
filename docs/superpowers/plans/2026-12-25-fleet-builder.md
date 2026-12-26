@@ -25,7 +25,7 @@
 
 - Cloud image: `https://fastly.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2`, 570 MB, with `.SHA256` beside it. Btrfs root, which grows to fill a 60G overlay by itself.
 - With a NoCloud seed ISO (volume id `cidata`, made by `genisoimage`), 8 CPUs and 16G, SSH answers about 58s after launch, and `pacman -Syu base-devel git python-yaml rsync` is done at 89s.
-- **Two of ten boots never answered SSH** ("Connection timed out during banner exchange", for over two minutes). Cause unknown; their consoles were not captured. Hence the retry in Task 2.
+- **Two of ten boots never answered SSH** ("Connection timed out during banner exchange", for over two minutes). Cause unknown; their consoles were not captured. Hence the retry in Task 2. **Explained 2026-12-26:** on a busy host the seed CD was not there yet when cloud-init looked for it, so it never ran. The seed is now a virtio disk, announced through SMBIOS.
 - `aur sync --database gatherd-fleet --no-view --no-confirm --cleanbuild --makepkg-args --skippgpcheck mbpfan` as an unprivileged user with passwordless sudo: builds, adds to the repo, exit 0. Rerun: "there is nothing to do".
 - `aur build --database gatherd-fleet --no-confirm --syncdeps --new --cleanbuild --margs --skippgpcheck` in `packaging/nowayprompt`: exit 0, a bit over 2 minutes.
 - `aur sync open-fprintd` in a bare VM fails: "Could not resolve all dependencies", missing `dbus-python`. gatherd's playbook installs `python-dbus` first and builds the fingerprint packages one at a time, installing each. The guest must do the same.

@@ -165,9 +165,12 @@ vm_start() {
     VM_RUN=$(realpath "$2")
     [ -f "$VM_RUN/key" ] || ssh-keygen -q -t ed25519 -N '' -f "$VM_RUN/key" || return 1
     _vm_seed || return 1
-    # More than one attempt because, measured on pet-power-plant on 2026-12-25,
-    # two boots in ten took SSH connections and never sent a banner. The
-    # consoles are kept so that the next one can be explained.
+    # cloud-init decides early in boot whether it has anything to do. With its
+    # settings on a CD, a busy host could be too slow to show it the CD, and it
+    # concluded that it had not: no key, no SSH, two boots in ten (its console said
+    # nothing of cloud-init at all, 2026-12-26). So they are on the same kind of disk
+    # as the root filesystem, and the serial number says to expect them. The further
+    # attempts are for whatever has not been thought of.
     for attempt in $(seq "$VM_BOOT_ATTEMPTS"); do
         rm -f "$VM_RUN/disk.qcow2"
         qemu-img create -q -f qcow2 -b "$image" -F qcow2 "$VM_RUN/disk.qcow2" "$VM_DISK" || return 1
@@ -176,7 +179,8 @@ vm_start() {
         "$VM_QEMU" -enable-kvm -cpu host -m "$memory" -smp "$VM_CPUS" \
             -drive "file=$VM_RUN/disk.qcow2,if=none,id=root" \
             -device virtio-blk-pci,drive=root,bootindex=0 \
-            -drive "file=$VM_RUN/seed.iso,media=cdrom" \
+            -drive "file=$VM_RUN/seed.iso,if=virtio,format=raw,readonly=on" \
+            -smbios type=1,serial=ds=nocloud \
             -nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$VM_PORT-:22" \
             "${VM_EXTRA[@]}" -display none -serial "file:$VM_RUN/console.$attempt.log" \
             </dev/null >"$VM_RUN/qemu.$attempt.log" 2>&1 &

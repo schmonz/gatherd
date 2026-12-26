@@ -27,6 +27,15 @@ source=("speech_recognition_polyfill-$_addon.xpi::https://addons.mozilla.org/fir
 sha256sums=('7ded10f85941d48a565bf55e3927b1ee87ff91fc85363e7f68fb0e0b89792417')
 noextract=("speech_recognition_polyfill-$_addon.xpi")
 
+# The add-on fetches the model itself, so makepkg's checksums do not cover it. These
+# are the big files as the browser stored them, the same in two profiles four months
+# apart.
+_model_sum=d680a8a2c37e9cda5f9b1fd3edc8481904a0ff3fb650c3573a66dfab9c4af5f1
+
+_sum() {
+    (cd "$1/storage/default/moz-extension+++$_id/idb/"*.files && sha256sum [0-9]*) | sha256sum | cut -d' ' -f1
+}
+
 # Start Waterfox on a profile until its log has a line matching $2.
 _run_until() {
     local profile=$1 pattern=$2 pid
@@ -70,10 +79,15 @@ build() {
 
 # What matters is that the copy works, so try it as a machine will use it.
 check() {
+    [ "$(_sum "$srcdir/first")" = "$_model_sum" ]
     _profile "$srcdir/second"
     mkdir -p "$srcdir/second/storage/default"
     _copy "$srcdir/second/storage/default"
     _run_until "$srcdir/second" prefetch_vosk_done
+    # Loaded, and not unpacked first, which is what a download is followed by. The
+    # first profile has to show that, or this would be looking for the wrong words.
+    grep -q '"extracting ' "$srcdir/first.log"
+    grep -q 'Loading HCL' "$srcdir/second.log"
     ! grep -q '"extracting ' "$srcdir/second.log"
 }
 

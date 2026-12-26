@@ -419,6 +419,7 @@ scenario_budget() { # measure a fresh converge, and hold it to tests/budget.json
     fleet_at "$(serve_fleet)"
     measure
     REFERENCE=$(reference)
+    EVERYTHING=$(everything)
     assert "CORE converges" core
     REFERENCE="$REFERENCE $(reference)"
     assert "REST converges" rest
@@ -438,7 +439,9 @@ Environment=$plugin $enabled MEASURE_CONVERGE=/root/measured.rest
 CONF"
 }
 
-others() { in_vm "systemctl show '*.service' '*.slice' -p Id -p CPUUsageNSec"; }
+everything() { # CPU nanoseconds used by all services and sessions so far
+    in_vm 'awk "/^usage_usec/ { s += \$2 } END { printf \"%d\", s * 1000 }" /sys/fs/cgroup/system.slice/cpu.stat /sys/fs/cgroup/user.slice/cpu.stat'
+}
 
 reference() { # how long a fixed loop takes here, now; see tests/lib/check-budget
     in_vm "python3 -c 'import time; t = time.process_time(); sum(i * i for i in range(20000000)); print(time.process_time() - t)'"
@@ -448,12 +451,12 @@ measured() { # gather the figures, and what else the machine did once REST ended
     MEASURED="$DIR/measured/$(git -C "$REPO" rev-parse --short HEAD)-$([ "$SMALL" = yes ] && echo small || echo full).json"
     mkdir -p "$DIR/measured"
     MEASURE_CORE=
-    others > "$RUN/others.before"
     vm_pull root:/root/measured.core "$RUN/" && vm_pull root:/root/measured.rest "$RUN/" || die "nothing was measured"
     echo "     watching for ten minutes what goes on afterwards"
     sleep 600
-    others > "$RUN/others.after"
-    python3 - "$RUN" "$(in_vm "df --output=used -B1 / | tail -1")" $REFERENCE > "$MEASURED" <<'PY'
+    local all
+    all=$(($(everything) - EVERYTHING))
+    python3 - "$RUN" "$(in_vm "df --output=used -B1 / | tail -1")" "$all" $REFERENCE > "$MEASURED" <<'PY'
 import json, sys
 from pathlib import Path
 run = Path(sys.argv[1])
@@ -461,14 +464,8 @@ units = {}
 for unit in ('core', 'rest'):
     rows = [json.loads(line) for line in (run / f'measured.{unit}').read_text().splitlines()]
     units[unit] = {'tasks': [r for r in rows if 'task' in r], 'total': next((r for r in rows if 'total' in r), {})}
-def usage(name):
-    blocks = [dict(line.split('=', 1) for line in block.splitlines() if '=' in line)
-              for block in (run / name).read_text().split('\n\n')]
-    return {b['Id']: int(b['CPUUsageNSec']) for b in blocks if b.get('CPUUsageNSec', '').isdigit()}
-before, after = usage('others.before'), usage('others.after')
-later = {u: round((ns - before.get(u, 0)) / 1e9, 1) for u, ns in after.items() if ns - before.get(u, 0) > 1e9}
-reference = [float(arg) for arg in sys.argv[3:]]
-print(json.dumps({'reference_seconds': sum(reference) / len(reference), 'units': units, 'afterwards_cpu_seconds': dict(sorted(later.items(), key=lambda i: -i[1])),
+own = sum(part['total'].get('cpu_seconds', 0) for part in units.values())
+print(json.dumps({'reference_seconds': [float(arg) for arg in sys.argv[4:]], 'units': units, 'elsewhere_cpu_seconds': int(sys.argv[3]) / 1e9 - own,
                   'disk_used': int(sys.argv[2])}, indent=1))
 PY
     echo "     figures in $MEASURED"

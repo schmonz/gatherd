@@ -41,6 +41,8 @@
     label: "{{ item.codename }}"
   register: _speech_model_seed
   changed_when: _speech_model_seed.stdout != ''
+  # Without it the add-on fetches its own. What follows here matters more.
+  failed_when: false
   become: true
   become_method: ansible.builtin.su
   become_user: "{{ target_user }}"

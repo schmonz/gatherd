@@ -14,7 +14,8 @@ HERE = Path(__file__).resolve().parent
 passed = failed = 0
 BUDGET = {'units': {'core': {'cpu_seconds': 100, 'memory_peak': 200 << 20},
                     'rest': {'cpu_seconds': 300, 'rx_bytes': 10 ** 9}},
-          'reference_seconds': 2.0, 'task_cpu_seconds': 60, 'excused': {'Install packages': 'one big transaction'}}
+          'reference_seconds': 2.0, 'task_cpu_seconds': 60, 'elsewhere_cpu_seconds': 60,
+          'excused': {'Install packages': {'cpu_seconds': 120, 'reason': 'one big transaction'}}}
 
 
 def task(name, cpu, **more):
@@ -22,7 +23,7 @@ def task(name, cpu, **more):
             'memory_peak': 1, 'rx_bytes': 0, 'written_bytes': 0, **more}
 
 
-GOOD = {'reference_seconds': 2.0, 'units': {'core': {'tasks': [task('a', 5)], 'total': {'cpu_seconds': 5, 'memory_peak': 1 << 20}},
+GOOD = {'reference_seconds': [2.0, 2.0, 2.0], 'elsewhere_cpu_seconds': 20, 'units': {'core': {'tasks': [task('a', 5)], 'total': {'cpu_seconds': 5, 'memory_peak': 1 << 20}},
                   'rest': {'tasks': [task('Install packages', 90), task('b', 10)],
                            'total': {'cpu_seconds': 100, 'rx_bytes': 5 * 10 ** 8}}}}
 
@@ -39,10 +40,10 @@ def check(what, want, measured, *says, budget=BUDGET):
     print('ok  ' if ok else 'FAIL', what, '' if ok else (done.returncode, done.stdout, done.stderr))
 
 
-def altered(change, reference=2.0):
+def altered(change, reference=(2.0, 2.0, 2.0)):
     measured = copy.deepcopy(GOOD)
     change(measured['units'])
-    return {**measured, 'reference_seconds': reference}
+    return {**measured, 'reference_seconds': list(reference)}
 
 
 check('within every limit, with an excused task over its own', 0, GOOD)
@@ -55,16 +56,23 @@ check('a unit that was not measured fails', 1, altered(lambda u: u.pop('core')),
 check('so does one with no tasks', 1, altered(lambda u: u['core'].update(tasks=[])), 'core: was not measured')
 check('and a figure that is missing', 1, altered(lambda u: u['rest']['total'].pop('rx_bytes')), 'rx_bytes was not measured')
 check('an excuse for a task that is gone fails', 1, GOOD, 'no task is called "Old one"',
-      budget={**BUDGET, 'excused': {**BUDGET['excused'], 'Old one': 'x'}})
+      budget={**BUDGET, 'excused': {**BUDGET['excused'], 'Old one': {'cpu_seconds': 1, 'reason': 'x'}}})
 check('on a host half as fast, twice the CPU is the same work', 0,
-      altered(lambda u: u['rest']['total'].update(cpu_seconds=590), reference=4.0))
+      altered(lambda u: u['rest']['total'].update(cpu_seconds=590), [4.0, 4.0, 4.0]))
 check('and more than that is still too much', 1,
-      altered(lambda u: u['rest']['total'].update(cpu_seconds=620), reference=4.0), '310s of CPU')
-check('on one too busy to tell, CPU is not judged, and it says so', 0,
-      altered(lambda u: u['rest']['total'].update(cpu_seconds=9000), reference=5.1), 'too busy to judge CPU')
-check('but the rest is', 1,
-      altered(lambda u: u['rest']['total'].update(rx_bytes=2 * 10 ** 9), reference=5.1), '2000 MB downloaded')
+      altered(lambda u: u['rest']['total'].update(cpu_seconds=620), [4.0, 4.0, 4.0]), '310s of CPU')
+check('each unit is scaled by the speed around it, not the average', 1,
+      altered(lambda u: u['core']['total'].update(cpu_seconds=120), [2.0, 2.0, 2.9]), 'core: 120s of CPU')
+check('on one too busy to tell, that is the answer, not a pass', 3,
+      altered(lambda u: u['rest']['total'].update(cpu_seconds=9000), [5.1, 5.1, 5.1]), 'too busy to judge CPU')
+check('nor when its speed changed half way', 3, altered(lambda u: None, [2.0, 2.0, 3.2]), 'too busy to judge CPU')
+check('what can be judged still is', 1,
+      altered(lambda u: u['rest']['total'].update(rx_bytes=2 * 10 ** 9), [5.1, 5.1, 5.1]), '2000 MB downloaded')
 check('no reference, no judgement', 1, {k: v for k, v in GOOD.items() if k != 'reference_seconds'}, 'reference')
+check('work moved to somewhere else is found there', 1, {**GOOD, 'elsewhere_cpu_seconds': 61}, 'elsewhere: 61s of CPU')
+check('and has to have been measured', 1, {k: v for k, v in GOOD.items() if k != 'elsewhere_cpu_seconds'}, 'elsewhere')
+check('an excused task has a limit of its own', 1,
+      altered(lambda u: u['rest']['tasks'][0].update(cpu_seconds=121)), '"Install packages"', '120')
 check('a file that is not JSON cannot be checked', 2, None)
 print(f'\n{passed} passed, {failed} failed')
 sys.exit(failed != 0)

@@ -21,7 +21,7 @@ for app in json.load(sys.stdin):
     if icon.exists():
         continue
     done = subprocess.run([fetcher, str(icon), app['app_store_id'], app['icon_url'], app['fallback']],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors='replace')
     if done.returncode == 0:
         print(app['name'])
     else:

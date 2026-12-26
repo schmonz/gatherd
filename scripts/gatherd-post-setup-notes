@@ -496,7 +496,7 @@ section_verify() {
     verify_li 'Repaved away from home without a stick: Firefox opened on the portal page and for the Apple sign-in to Tailscale, and the missing packages arrived by themselves afterwards.'
     verify_li 'Repaved with a GATHERD stick on a slow network: `journalctl -u gatherd-async | grep gatherd-stick` says it was used, and the desktop was complete in well under an hour.'
     verify_li 'On the T60 and the MacBook Air, `/usr/local/lib/gatherd/scripts/gatherd-measure-converge` after a repave shows CORE and REST each in minutes, and no task over a minute but the package installs.'
-    verify_li 'On a new machine, a Duolingo speaking exercise works at once, offline model included, with no download notice.'
+    verify_li 'On a new machine, a Duolingo speaking exercise works without the add-on announcing a model download. The first launch also opens two add-on setup tabs, which can be closed.'
     verify_li 'On a Mac with a BCM4360, WiFi works at the first boot, with no cable.'
     verify_li 'Paseo is reachable across the fleet: from another fleet machine, `nc -vz <this machine> 6767` succeeds.'
 }

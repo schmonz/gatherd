@@ -2,5 +2,6 @@
  "reference_seconds": 1.0,
  "units": {"core": {}, "rest": {}},
  "task_cpu_seconds": 60,
+ "elsewhere_cpu_seconds": 60,
  "excused": {}
 }

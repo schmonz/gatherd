@@ -2,15 +2,18 @@
 """Fail if a measured converge went over its budget.
 
 Usage: check-budget <converge.json> <budget.json>
-       exit 0 within it, 1 over it or not measured, 2 if it could not be run
+       exit 0 within it, 1 over it or not measured, 2 if it could not be run,
+       3 if nothing is over but CPU could not be judged
 
 The totals catch many small additions. The limit on any one task is what catches
-a new compile, which can hide inside a total that has room.
+a new compile, which can hide inside a total that has room. An excused task has a
+higher limit, not none. And the CPU everything else used meanwhile is limited too,
+or work could be moved out of a converge into a service it starts.
 
 A CPU second is not a fixed amount of work: on a busy host the same converge
-measured twice as many. So the VM also times a fixed loop, reference_seconds, and
-CPU is scaled by how that compares with the budget's. Past 2.5 times, the scaling
-is a guess and CPU is left alone, out loud.
+measured twice as many. So the VM also times a fixed loop, before CORE, between the
+two and after REST, and each unit's CPU is scaled by the ones around it. Past 2.5
+times the reference, or when the two disagree by half, scaling would be guessing.
 """
 import json
 import sys
@@ -26,46 +29,56 @@ def shown(measure, value):
     return f'{value / scale:.0f}{unit}'
 
 
-def scaled(measured, factor):
-    """The same figures, with CPU as the reference machine would have spent it."""
-    def rescale(row):
-        return {key: value / factor if key == 'cpu_seconds' else value for key, value in row.items()}
-    return {unit: {'tasks': [rescale(task) for task in part['tasks']], 'total': rescale(part['total'])}
-            for unit, part in measured['units'].items()}
+def speed(samples, reference):
+    """How many times slower than the reference this was, or None if unclear."""
+    if max(samples) > 1.5 * min(samples) or sum(samples) / len(samples) > TOO_BUSY * reference:
+        return None
+    return sum(samples) / len(samples) / reference
 
 
 def check(measured, budget):
-    problems = []
-    if not measured.get('reference_seconds'):
-        return ['the reference loop was not timed, so nothing says what a CPU second was worth']
-    factor = measured['reference_seconds'] / budget['reference_seconds']
-    judge_cpu = factor <= TOO_BUSY
-    if not judge_cpu:
-        print(f'The host was too busy to judge CPU: it ran at 1/{factor:.1f} of its usual speed. Run this again later.')
-    measured = {'units': scaled(measured, factor)}
-    tasks = [dict(task, unit=unit) for unit, part in measured['units'].items() for task in part['tasks']]
-    for unit, limits in budget['units'].items():
-        part = measured['units'].get(unit)
+    """Return (problems, whether CPU could be judged)."""
+    samples = measured.get('reference_seconds')
+    if not samples or len(samples) != 3:
+        return ['the reference loop was not timed, so nothing says what a CPU second was worth'], True
+    problems, clear, tasks = [], True, []
+    for unit, around in (('core', samples[:2]), ('rest', samples[1:])):
+        part, factor = measured['units'].get(unit), speed(around, budget['reference_seconds'])
+        clear = clear and factor is not None
         if not part or not part['tasks']:
             problems.append(f'{unit}: was not measured')
             continue
-        for measure, limit in limits.items():
-            value = part['total'].get(measure)
+        rows = [dict(row, unit=unit) for row in part['tasks']]
+        total = dict(part['total'])
+        for row in [*rows, total]:
+            if 'cpu_seconds' in row:
+                # Nothing is over a limit it cannot be compared with.
+                row['cpu_seconds'] = row['cpu_seconds'] / factor if factor else 0
+        tasks += rows
+        for measure, limit in budget['units'][unit].items():
+            value = total.get(measure)
             if value is None:
                 problems.append(f'{unit}: {measure} was not measured')
-            elif value > limit and (judge_cpu or measure != 'cpu_seconds'):
-                worst = sorted(part['tasks'], key=lambda t: -t[measure])[:3]
+            elif value > limit:
+                worst = sorted(rows, key=lambda t: -t[measure])[:3]
                 problems.append(
                     f'{unit}: {shown(measure, value)}, over the limit of {shown(measure, limit)}. Most of it:'
                     + ''.join(f'\n      {shown(measure, t[measure])}  {t["task"]}' for t in worst))
-    limit, excused = budget['task_cpu_seconds'], budget['excused']
+    excused = budget['excused']
     for task in tasks:
-        if judge_cpu and task['cpu_seconds'] > limit and task['task'] not in excused:
+        limit = excused.get(task['task'], {}).get('cpu_seconds', budget['task_cpu_seconds'])
+        if task['cpu_seconds'] > limit:
             problems.append(f'{task["unit"]}: "{task["task"]}" ({task["file"]}) took '
-                            f'{task["cpu_seconds"]:.0f}s of CPU; no task may take over {limit}')
+                            f'{task["cpu_seconds"]:.0f}s of CPU; its limit is {limit}')
     names = {task['task'] for task in tasks}
     problems += [f'excused: no task is called "{name}" any more' for name in excused if name not in names]
-    return problems
+    elsewhere, limit = measured.get('elsewhere_cpu_seconds'), budget['elsewhere_cpu_seconds']
+    if elsewhere is None:
+        problems.append('elsewhere: what the rest of the machine used was not measured')
+    elif clear and elsewhere / speed(samples[1:], budget['reference_seconds']) > limit:
+        problems.append(f'elsewhere: {elsewhere:.0f}s of CPU outside CORE and REST, over the limit of {limit}s. '
+                        'Did a converge start something and walk away?')
+    return problems, clear
 
 
 def main():
@@ -73,15 +86,20 @@ def main():
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        problems = check(*(json.loads(Path(arg).read_text()) for arg in sys.argv[1:]))
+        problems, clear = check(*(json.loads(Path(arg).read_text()) for arg in sys.argv[1:]))
     except (OSError, ValueError, KeyError, TypeError) as failure:
         print(f'check-budget: {failure!r}', file=sys.stderr)
         return 2
+    if not clear:
+        print('The host was too busy to judge CPU: a fixed loop ran too slowly, or not at one speed. '
+              'Run this again later.')
     if problems:
         print('Over budget. gatherd is for small old machines; see "Converge budget" in CLAUDE.md.\n')
         for problem in problems:
             print(f'  {problem}')
         return 1
+    if not clear:
+        return 3
     print('Within budget.')
     return 0
 

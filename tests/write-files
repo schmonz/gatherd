@@ -54,12 +54,23 @@ check('and so are modes', write(*files).stdout != '' and mode('a/b/one') == '0o6
 (at / 'link').symlink_to(at / 'elsewhere')
 write({'path': str(at / 'link'), 'content': 'x', 'mode': '0644'})
 check('a link is replaced, not written through', not (at / 'link').is_symlink() and not (at / 'elsewhere').exists())
+(at / 'seed').symlink_to(at / 'elsewhere')
+write({'path': str(at / 'seed'), 'content': '{}', 'mode': '0600', 'once': True})
+check('but a link where a file is written once is somebody\'s, and stays', (at / 'seed').is_symlink())
+(at / 'a/b/one').write_bytes(b'\xff\xfe not text')
+check('a file with rubbish in it is replaced, not tripped over', write(*files).returncode == 0 and (at / 'a/b/one').read_text() == 'uno\n')
+(at / 'a/b/one').write_bytes(b'uno\r\n')
+write(*files)
+check('line ends count', (at / 'a/b/one').read_bytes() == b'uno\n')
+write({'path': str(at / 'umlaut'), 'content': 'Müller\n', 'mode': '0644'})
+check('text is written as UTF-8 whatever the locale', subprocess.run([REPO / 'scripts/gatherd-write-files'], input=json.dumps([{'path': str(at / 'umlaut2'), 'content': 'Müller\n', 'mode': '0644'}]),
+      text=True, env={**os.environ, 'LC_ALL': 'C'}).returncode == 0 and (at / 'umlaut2').read_bytes() == 'Müller\n'.encode())
 check('something that is not a list of files is an error', write(stdin='{').returncode != 0)
 check('so is a path that cannot be', write({'path': str(at / 'prefs/x'), 'content': '', 'mode': '0644'}).returncode != 0)
 
 (at / 'bin').mkdir()
 stub = at / 'bin/gatherd-fetch-webapp-icon'
-stub.write_text('#!/bin/sh\necho "$2|$3|$4" >> "%s/calls"\ncase "$1" in *bad*) echo no luck >&2; exit 1 ;; esac\necho png > "$1"\n' % at)
+stub.write_text('#!/bin/sh\necho "$2|$3|$4" >> "%s/calls"\ncase "$1" in *bad*) printf "no luck \\377" >&2; exit 1 ;; esac\necho png > "$1"\n' % at)
 stub.chmod(0o755)
 icons = at / 'bin/gatherd-fetch-webapp-icons'
 icons.symlink_to(REPO / 'scripts/gatherd-fetch-webapp-icons')

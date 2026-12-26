@@ -6,8 +6,10 @@
  * in user.js is what makes the browser read this file at all.
  */
 
-/* Tab strip: a single-site window has nothing to switch between. */
-#TabsToolbar {
+/* Tab strip: a single-site window has nothing to switch between. Unless there is a
+   second tab. Add-ons open one when they are installed or updated, on top of the
+   app, and without this there is no way back from it. */
+#TabsToolbar:not(:has(.tabbrowser-tab ~ .tabbrowser-tab)) {
   visibility: collapse !important;
 }
 

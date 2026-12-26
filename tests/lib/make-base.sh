@@ -46,5 +46,8 @@ touch /etc/cloud/cloud-init.disabled
 kernel=$(ls /usr/lib/modules | head -1)
 [ -f /boot/vmlinuz-linux ] || cp "/usr/lib/modules/$kernel/vmlinuz" /boot/vmlinuz-linux
 [ -f /boot/initramfs-linux.img ] || dracut --no-hostonly --force /boot/initramfs-linux.img "$kernel"
+# A new machine has nothing in its package cache. Left here, this would hide what a
+# converge downloads.
+rm -rf /var/cache/pacman/pkg/*
 ls -l /boot
 grub-mkconfig -o /boot/grub/grub.cfg

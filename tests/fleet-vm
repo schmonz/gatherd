@@ -65,6 +65,17 @@ eq "and leaving no QEMU behind" 0 "$(survivors)"
 assert "SSH is forwarded from loopback only" \
     sh -c '! grep -v "hostfwd=tcp:127\.0\.0\.1:[0-9]*-:22" "$1" | grep -q .' _ "$STUB_ARGS"
 
+# The host may be busy with something that matters more. It has no swap, and a VM
+# that takes the last of its memory gets something killed.
+fits() { printf 'MemTotal: 64000000 kB\nMemAvailable: %s kB\n' "$(($1 * 1024))" > "$WORK/meminfo"
+    : > "$STUB_ARGS"; rm -rf "$WORK/run"; mkdir "$WORK/run"
+    VM_MEMINFO="$WORK/meminfo" lib "VM_BOOT_ATTEMPTS=1; vm_start '$WORK/image.qcow2' '$WORK/run'" > "$WORK/out" 2>&1; grep -o -- '-m [0-9]*' "$STUB_ARGS"; }
+eq "with room, the VM gets what it asked for" "-m 16384" "$(fits 40000)"
+eq "with less, it takes less and leaves some" "-m 10240" "$(fits 14336)"
+eq "with too little, it does not start" "" "$(fits 9000)"
+assert "and says why" grep -q 'memory' "$WORK/out"
+: > "$STUB_PIDS"
+
 # 2. The caller is killed mid-boot.
 : > "$STUB_PIDS"; mkdir "$WORK/run2"
 PATH="$WORK/bin:$PATH" VM_QEMU=qemu-stub VM_BOOT_TIMEOUT=60 \

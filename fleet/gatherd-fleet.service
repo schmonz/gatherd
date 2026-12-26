@@ -7,4 +7,6 @@ Type=oneshot
 ExecStart=%h/.local/share/gatherd-fleet/src/fleet/build
 TimeoutStartSec=6h
 Nice=10
+# If memory runs out all the same, this goes before anything a person is doing.
+OOMScoreAdjust=900
 IOSchedulingClass=idle

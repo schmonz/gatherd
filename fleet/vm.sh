@@ -15,6 +15,7 @@
 # Runs on Linux Mint, so nothing here may assume pacman.
 
 : "${VM_CPUS:=8}" "${VM_MEM:=16384}" "${VM_DISK:=60G}"
+: "${VM_MEM_LEAST:=$((VM_MEM < 6144 ? VM_MEM : 6144))}" "${VM_MEM_SPARE:=4096}" "${VM_MEMINFO:=/proc/meminfo}"
 : "${VM_BOOT_TIMEOUT:=180}" "${VM_BOOT_ATTEMPTS:=3}"
 : "${VM_QEMU:=qemu-system-x86_64}"
 : "${VM_IMAGE_URL:=https://fastly.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2}"
@@ -140,8 +141,26 @@ _vm_answers() {
     return 1
 }
 
+# How much memory to give the VM: what was asked for, or less if this machine is
+# busy. Measured on 2026-12-26: two test VMs and this machine's own work left too
+# little for a 16G build, and with no swap the kernel killed the build. It could as
+# well have been somebody's work.
+_vm_memory() {
+    local available
+    available=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' "$VM_MEMINFO")
+    available=$((available - VM_MEM_SPARE))
+    if [ "$available" -ge "$VM_MEM" ]; then echo "$VM_MEM"; return; fi
+    if [ "$available" -lt "$VM_MEM_LEAST" ]; then
+        _vm_say "only $((available + VM_MEM_SPARE))M of memory is free here; not starting a VM"
+        return 1
+    fi
+    _vm_say "this machine is busy; giving the VM ${available}M of memory instead of ${VM_MEM}M"
+    echo "$available"
+}
+
 vm_start() {
-    local image attempt
+    local image attempt memory
+    memory=$(_vm_memory) || return 1
     image=$(realpath "$1")
     VM_RUN=$(realpath "$2")
     [ -f "$VM_RUN/key" ] || ssh-keygen -q -t ed25519 -N '' -f "$VM_RUN/key" || return 1
@@ -154,7 +173,7 @@ vm_start() {
         qemu-img create -q -f qcow2 -b "$image" -F qcow2 "$VM_RUN/disk.qcow2" "$VM_DISK" || return 1
         VM_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
         : > "$VM_RUN/console.$attempt.log"
-        "$VM_QEMU" -enable-kvm -cpu host -m "$VM_MEM" -smp "$VM_CPUS" \
+        "$VM_QEMU" -enable-kvm -cpu host -m "$memory" -smp "$VM_CPUS" \
             -drive "file=$VM_RUN/disk.qcow2,if=none,id=root" \
             -device virtio-blk-pci,drive=root,bootindex=0 \
             -drive "file=$VM_RUN/seed.iso,media=cdrom" \

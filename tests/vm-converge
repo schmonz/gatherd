@@ -71,7 +71,7 @@ boot() { # a machine as postinstall leaves it, with this commit deployed
     VM_DISK=80G vm_start "$BASE" "$RUN" || die "the VM did not start"
     # What postinstall's own -Syu does. Then a reboot, or the running kernel's
     # modules are gone from the disk.
-    in_vm 'pacman -Syu --noconfirm >/dev/null 2>&1' || die "cannot upgrade the base"
+    in_vm 'pacman -Syu --noconfirm >/dev/null 2>&1 && rm -rf /var/cache/pacman/pkg/*' || die "cannot upgrade the base"
     deploy "$REPO"
     restart
 }

@@ -296,13 +296,11 @@ scenario_stick() { # a finished USB stick, and a fleet server as well
     with_stick stick
     assert "CORE converges" core
     assert "REST converges" rest
-    assert "having used the stick" grep -q 'gatherd-stick: using the one from' "$RUN/rest.log"
+    assert "having used the stick" grep -q 'gatherd-stick: using it, with [1-9]' "$RUN/rest.log"
     assert "every fleet package is here" fleet_complete
-    assert "from the stick" test "$(asked_for '[^ ]*\.zst ')" = 0
+    assert "not one of them from the server" test "$(asked_for '[^ ]*\.zst ')" = 0
     assert "with little downloaded ($RECEIVED MB)" test "$RECEIVED" -lt 200
-    assert "the dotfiles still know where they come from" in_vm \
-        'git -C /home/tester/.local/dotfiles -c safe.directory="*" config remote.origin.url | grep -qx https://github.com/schmonz/dotfiles.git'
-    refute "the stick is let go" in_vm 'mountpoint /run/gatherd/stick || grep . /etc/pacman.d/gatherd-cachedir.conf'
+    refute "the stick is let go" in_vm 'mountpoint /run/gatherd/stick || grep . /etc/pacman.d/gatherd-cachedir.conf || ls -d /run/gatherd/stick-cache'
     assert "the machine is healthy" healthy
     assert "REST again" rest_again
     assert "changes nothing" unchanged rest
@@ -311,7 +309,7 @@ scenario_stick() { # a finished USB stick, and a fleet server as well
 scenario_stick_pulled() { # somebody pulls it out half way
     with_stick stick-pulled
     assert "CORE converges" core
-    assert "REST is installing the fleet packages" within 1200 'ls /var/cache/gatherd-fleet/*.part /var/cache/gatherd-fleet/*.zst'
+    assert "REST is installing the fleet packages" within 1200 'ls /var/cache/gatherd-fleet | grep -q zst'
     echo 'device_del stickdev' | monitor
     assert "the stick is gone" within 60 '! ls /dev/disk/by-label/GATHERD'
     assert "REST converges" rest
@@ -364,15 +362,35 @@ monitor() { # QEMU monitor commands on stdin
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(sys.stdin.buffer.read()); time.sleep(1)' "$RUN/monitor"
 }
 
+scenario_stick_old() { # a stick from a while ago, some of it gone bad
+    SPOIL=yes with_stick stick-old
+    assert "CORE converges" core
+    assert "REST converges" rest
+    assert "having used the stick" grep -q 'gatherd-stick: using it, with [1-9]' "$RUN/rest.log"
+    assert "every fleet package is here" fleet_complete
+    assert "nothing is older than the network has" in_vm 'pacman -Sy >/dev/null; ! pacman -Qu | grep .'
+    assert "the package whose copy was bad is here, and whole" in_vm 'pacman -Qkq libreoffice-fresh'
+    assert "the machine is healthy" healthy
+}
+
 with_stick() { # boot with a stick made from what the builder last collected
     local image="$DIR/images/stick.img" files="$DIR/stick-files"
     # Not with the machine's own idea of what is newest: from this repo, which a
     # trial may not have published.
     if [ ! -f "$image" ] || [ "$DIR/repo/x86_64/manifest.asc" -nt "$image" ]; then
         mkdir -p "$files"
-        FLEET_STICK_FS="ext4 rw 99999999" "$REPO/fleet/write-stick" "$files" >&2 || die "cannot fill a stick"
+        FLEET_STICK_FS="ext4 rw 99999999 GATHERD" "$REPO/fleet/write-stick" "$files" >&2 || die "cannot fill a stick"
         rm -f "$image"
         mkfs.ext4 -q -L GATHERD -d "$files" "$image" "$(($(du -sm "$files" | cut -f1) * 11 / 10 + 300))M" || die "cannot make a stick"
+    fi
+    if [ "${SPOIL:-no}" = yes ]; then
+        # Same size, different contents, which is what pacman cannot get past; and
+        # a handful it will not find in the version it wants.
+        rm -rf "$files.old"; cp -a --reflink=auto "$files" "$files.old"
+        printf 'rot' | dd of="$(ls "$files.old"/official/libreoffice-fresh-*.zst)" bs=1 seek=100000 conv=notrunc status=none
+        for package in "$files.old"/official/{btop,tig,xed}-[0-9]*.zst; do mv "$package" "${package%-*-*-*}-0.0.1-1-x86_64.pkg.tar.zst"; done
+        image="$image.old"; rm -f "$image"
+        mkfs.ext4 -q -L GATHERD -d "$files.old" "$image" "$(($(du -sm "$files.old" | cut -f1) * 11 / 10 + 300))M" || die "cannot make an old stick"
     fi
     VM_EXTRA=(-drive "if=none,id=stick,format=raw,readonly=on,file=$image" -device virtio-blk-pci,drive=stick,id=stickdev)
     boot "$1"

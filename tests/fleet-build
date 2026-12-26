@@ -39,7 +39,8 @@ vm_push() { say "push $1 $2"; [ -e "$1" ]; }
 vm_pull() {
     say "pull $1 $2"; mkdir -p "$2"
     case $1 in
-    */official/) echo new > "$2/bash.zst"; [ -e "$STUB/no-closure" ] || : > "$2/.complete" ;;
+    */official/) echo new > "$2/bash.zst"; [ -e "$STUB/no-closure" ] || echo bash.zst > "$2/.complete"
+        [ ! -e "$STUB/lost-one" ] || echo gone.zst >> "$2/.complete" ;;
     *) : > "$2/results.json"; : > "$2/zoom.log" ;;
     esac
 }
@@ -78,6 +79,12 @@ assert "and so are the build logs" test -e "$run/logs/zoom.log"
 assert "the official packages are kept for the stick" grep -q new "$GATHERD_FLEET_DIR/official/bash.zst"
 echo good > "$GATHERD_FLEET_DIR/official/bash.zst"; touch "$STUB/no-closure"; night; rm "$STUB/no-closure"
 assert "half a set does not replace a whole one" grep -q good "$GATHERD_FLEET_DIR/official/bash.zst"
+touch "$STUB/lost-one"; night; rm "$STUB/lost-one"
+assert "nor one that lost a file on the way" grep -q good "$GATHERD_FLEET_DIR/official/bash.zst"
+night
+assert "the set leaves the VM before pacman tidies its caches, which would gut it" \
+    test "$(grep -n 'pull .*official' "$CALLS" | cut -d: -f1)" -lt "$(grep -n 'pacman -Sc' "$CALLS" | cut -d: -f1)"
+echo good > "$GATHERD_FLEET_DIR/official/bash.zst"
 touch "$STUB/guest-dies"; night; rm "$STUB/guest-dies"
 assert "nor does a failed build cost it" grep -q good "$GATHERD_FLEET_DIR/official/bash.zst"
 night

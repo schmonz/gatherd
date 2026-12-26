@@ -435,7 +435,8 @@ got = sorted(p.name for p in (w.dir / 'official').glob('*.zst'))
 check('the base system and what gatherd adds are collected',
       got == [n + '-1-1-any.pkg.tar.zst' for n in ('base-one', 'eos-only', 'official-one')], got)
 check('with their signatures', (w.dir / 'official/base-one-1-1-any.pkg.tar.zst.sig').exists())
-check('and marked as whole', (w.dir / 'official/.complete').exists())
+check('and marked as whole, with a list of what that is',
+      (w.dir / 'official/.complete').read_text().split() == got, got)
 asked = next((line for line in w.log if line.startswith('pacman -Sp') and '--dbpath' in line), '')
 check('what fleet packages depend on is asked for too', ' one' in asked and ' vend' in asked, asked)
 (w.dir / 'closure-fails').write_text('')

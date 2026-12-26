@@ -494,6 +494,7 @@ section_verify() {
     verify_li 'Hot corners: resting the pointer half a second in the upper right locks; in the lower right it locks and the screen goes dark, and the first mouse move lights it again. Sweeping through either does nothing. (`gatherd-hot-corners --dry-run` notifies instead.)'
     verify_li 'The fleet builder ran last night: on pet-power-plant, `cd ~/.local/share/gatherd-fleet && gpg --homedir gnupg -d repo/x86_64/manifest.asc | jq -c .built_at,.failed` prints last night and `[]`.'
     verify_li 'Repaved away from home without a stick: Firefox opened on the portal page and for the Apple sign-in to Tailscale, and the missing packages arrived by themselves afterwards.'
+    verify_li 'Repaved with a GATHERD stick on a slow network: `journalctl -u gatherd-async | grep gatherd-stick` says it was used, and the desktop was complete in well under an hour.'
     verify_li 'On a Mac with a BCM4360, WiFi works at the first boot, with no cable.'
     verify_li 'Paseo is reachable across the fleet: from another fleet machine, `nc -vz <this machine> 6767` succeeds.'
 }

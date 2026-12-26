@@ -26,6 +26,14 @@
 - Direct downloads on a converged machine: browser extensions 46M; Waterfox profiles 241M, of which the speech model is about 44M; Vencord 4.1M; web app icons 1.6M; dotfiles under 1M.
 - `GIT_CONFIG_COUNT`/`KEY`/`VALUE` with `insteadOf` clones from a local mirror while the clone's stored `origin` stays the real URL.
 
+## Changed after the final review
+
+- No git mirrors, and no `gatherd-stick env`: see the spec, §5.2. `files/extensions/` is all that is left beside packages.
+- pacman sees `/run/gatherd/stick-cache`, links to the official packages that match `SHA256SUMS`, not the stick. Measured by the reviewer: a file of the right size with wrong contents on a read-only cache aborts the transaction every time.
+- `write-stick` insists on a mountpoint labelled `GATHERD`, refuses one whose directories are symlinks, and holds the builder's lock.
+- `fleet/build` takes the official set out of the VM before `pacman -Sc`, which cleans every `CacheDir`, and checks it against a list.
+- `tests/vm-converge` gained `stick_old`.
+
 ## Review Focus
 
 1. The stick is pulled out in the middle of REST. The run must carry on from the network. (Task 2)

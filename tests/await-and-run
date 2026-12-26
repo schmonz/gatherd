@@ -172,13 +172,13 @@ assert "a current sentinel still skips the play" ! -f "$WORK/argv"
 cat > "$WORK/gatherd/scripts/gatherd-stick" <<STUB
 #!/bin/sh
 echo "\$*" >> "$WORK/stick-calls"
-case \$1 in start) [ -e "$WORK/stick" ] || exit 3 ;; env) echo GIT_CONFIG_COUNT=0 ;; esac
+case \$1 in start) [ -e "$WORK/stick" ] || exit 3 ;; esac
 STUB
 chmod 755 "$WORK/gatherd/scripts/gatherd-stick"
 cat > "$WORK/stub/ansible-playbook" <<STUB
 #!/bin/sh
 printf '%s\n' "\$*" >> "$WORK/argv"
-echo "stick=\${GATHERD_STICK-none} git=\${GIT_CONFIG_COUNT-none}" > "$WORK/env"
+echo "stick=\${GATHERD_STICK-none}" > "$WORK/env"
 exit "\$(cat "$WORK/rc" 2>/dev/null || echo 0)"
 STUB
 
@@ -212,10 +212,10 @@ assert "without the flag nothing asks either" ! -f "$WORK/asked"
 # 9. A stick is used if there is one, let go of afterwards, and never required.
 : > "$WORK/online"
 run_runner --needs-network "$WORK/etc/async-complete" "$WORK/gatherd/site-async.yml"
-assert "without a stick the play knows of none" "$(cat "$WORK/env")" = "stick=none git=none"
+assert "without a stick the play knows of none" "$(cat "$WORK/env")" = "stick=none"
 rm -f "$WORK/etc/async-complete"; : > "$WORK/stick"; : > "$WORK/stick-calls"; printf '2\n' > "$WORK/rc"
 run_runner --needs-network "$WORK/etc/async-complete" "$WORK/gatherd/site-async.yml"
-assert "with one, it is told where" "$(cat "$WORK/env")" = "stick=/run/gatherd/stick git=0"
+assert "with one, it is told where" "$(cat "$WORK/env")" = "stick=/run/gatherd/stick"
 assert "and the stick is let go, though the play failed" "$(tail -n 1 "$WORK/stick-calls")" = stop
 printf '0\n' > "$WORK/rc"
 

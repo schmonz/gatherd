@@ -11,7 +11,7 @@
 # What it writes (scripts/gatherd-stick is what reads it):
 #   fleet/      the current fleet packages and their signed manifest
 #   official/   the official packages a repave installs, base system included
-#   git/        mirrors of the repositories REST clones
+#   SHA256SUMS  of official/, so that a machine can tell which are still sound
 #   files/      browser extensions
 #   COMPLETE    written last; without it, no machine will use the stick
 #
@@ -60,8 +60,9 @@ find_stick() { # print where the stick is mounted, mounting it if need be
     printf '%b\n' "$where"
 }
 
-# What REST clones, and the files it downloads that are worth carrying: one line
-# each, `git <name> <url>` or `file <path> <url>`.
+# Files REST downloads that are worth carrying, one a line: <path> <url>. They
+# must be ones the machine verifies by itself, as it does the signature on a
+# browser extension.
 extras() {
     if [ -n "${FLEET_STICK_EXTRAS:-}" ]; then cat "$FLEET_STICK_EXTRAS"; return; fi
     python3 - "$DIR/src" <<'PY'
@@ -69,17 +70,10 @@ import re, sys, yaml
 from pathlib import Path
 src = Path(sys.argv[1])
 gv = yaml.safe_load((src / 'group_vars/all/main.yml').read_text())
-text = '\n'.join(p.read_text() for p in sorted(src.glob('roles/*/tasks/*.yml')))
-for repo in re.findall(r'ansible\.builtin\.git:\n\s+repo: (.+)', text):
-    repo = repo.strip().strip('"')
-    var = re.fullmatch(r'\{\{\s*(\w+)\s*\}\}', repo)
-    url = gv[var.group(1)] if var else repo
-    print('git', re.sub(r'\.git$', '', url.rsplit('/', 1)[1]), url)
-print('git gatherd https://github.com/schmonz/gatherd.git')
 crx = re.search(r'CRX_URL = \((.*?)\n\)', (src / 'scripts/gatherd-fetch-browser-extension').read_text(), re.S)
 template = ''.join(re.findall(r'"([^"]*)"', crx.group(1)))
 for extension in gv['web_app_extensions']:
-    print('file', f'extensions/{extension["id"]}.crx', template.format(ext_id=extension['id']))
+    print(f'extensions/{extension["id"]}.crx', template.format(ext_id=extension['id']))
 PY
 }
 
@@ -92,22 +86,34 @@ published() { # the files the manifest names, and what vouches for them
 [ -n "$(ls "$DIR/official" 2>/dev/null)" ] || die "no official packages have been collected yet; run fleet/build"
 if [ $# -gt 0 ]; then STICK=$1; else STICK=$(find_stick) || exit 1; fi
 [ -d "$STICK" ] || die "$STICK is not a directory"
+# This deletes what does not belong, so be sure of where.
+[ -n "${FLEET_STICK_FS:-}" ] || mountpoint -q "$STICK" || die "$STICK is not where a stick is mounted"
+for part in fleet official files; do
+    [ ! -L "$STICK/$part" ] || die "$STICK/$part leads somewhere else; this is not a stick made here"
+done
 
 if [ -n "${FLEET_STICK_FS:-}" ]; then
-    read -r type mode free <<< "$FLEET_STICK_FS"
+    read -r type mode free label <<< "$FLEET_STICK_FS"
 else
     type=$(findmnt -nro FSTYPE --target "$STICK")
     mode=$(findmnt -nro OPTIONS --target "$STICK" | cut -d, -f1)
     free=$(df --output=avail -B1M "$STICK" | tail -n 1)
+    label=$(findmnt -nro LABEL --target "$STICK")
 fi
+[ "$label" = "$LABEL" ] || die "$STICK is labelled '$label', not $LABEL, so it is not mine to write on"
 [ "$type" = ext4 ] || die "$STICK is $type, and has to be ext4: package names contain colons"
 [ "$mode" = rw ] || die "$STICK is mounted read-only"
+
+# A build that publishes half way through this would leave the manifest naming
+# packages that are not here.
+exec 9> "$DIR/lock"
+flock -n 9 || { echo "write-stick: a build is running; waiting for it to finish"; flock 9; }
 
 LIST=$(mktemp)
 trap 'rm -f "$LIST"' EXIT
 published > "$LIST"
 copy_fleet() { rsync -t --files-from="$LIST" "$@" "$REPO/" "$STICK/fleet/"; }
-copy_official() { rsync -rt --delete "$@" "$DIR/official/" "$STICK/official/"; }
+copy_official() { rsync -rt --delete --exclude='.*' "$@" "$DIR/official/" "$STICK/official/"; }
 
 # What rsync would send, and half a gigabyte for the rest and for ext4 itself.
 need=$({ copy_fleet --dry-run --stats --no-h; copy_official --dry-run --stats --no-h; } 2>/dev/null |
@@ -116,44 +122,33 @@ need=$({ copy_fleet --dry-run --stats --no-h; copy_official --dry-run --stats --
 
 echo "write-stick: writing to $STICK"
 rm -f "$STICK/COMPLETE"
-mkdir -p "$STICK"/{fleet,official,git,files} || die "cannot write to $STICK"
+mkdir -p "$STICK"/{fleet,official,files} || die "cannot write to $STICK"
 copy_fleet || die "cannot copy the fleet packages"
 for file in "$STICK/fleet"/*; do # --files-from and --delete do not go together
     grep -qxF -- "${file##*/}" "$LIST" || rm -f "$file"
 done
 copy_official || die "cannot copy the official packages"
-stop_before git
+(cd "$DIR/official" && find . -maxdepth 1 -type f ! -name '.*' -printf '%f\0' | sort -z | xargs -0 sha256sum --) > "$STICK/SHA256SUMS" ||
+    die "cannot list the official packages"
+stop_before files
 
-while read -r kind name url; do
-    case $kind in
-    git)
-        target="$STICK/git/$name.git"
-        if [ -d "$target" ]; then
-            git -C "$target" remote update --prune >/dev/null 2>&1 ||
-                echo "write-stick: cannot refresh $name; keeping the copy from last time" >&2
-        else
-            git clone -q --mirror "$url" "$target" || die "cannot mirror $name"
-        fi ;;
-    file)
-        target="$STICK/files/$name"
-        mkdir -p "${target%/*}"
-        if curl -fsSL --max-time 300 -o "$target.part" "$url"; then
-            mv "$target.part" "$target"
-        elif [ -f "$target" ]; then
-            echo "write-stick: cannot refresh $name; keeping the copy from last time" >&2
-        else
-            die "cannot download $name"
-        fi ;;
-    esac
+while read -r name url; do
+    target="$STICK/files/$name"
+    mkdir -p "${target%/*}"
+    if curl -fsSL --max-time 300 -o "$target.part" "$url"; then
+        mv "$target.part" "$target"
+    elif [ -f "$target" ]; then
+        rm -f "$target.part"
+        echo "write-stick: cannot refresh $name; keeping the copy from last time" >&2
+    else
+        die "cannot download $name"
+    fi
 done < <(extras)
 
-sync -f "$STICK"
+sync -f "$STICK" || die "the stick will not hold what was written to it"
 {
     sed -n 's/^ *"built_at": "\(.*\)",$/built_at \1/p' "$REPO/manifest.asc"
     echo "gatherd $(git -C "$DIR/src" rev-parse HEAD)"
-    for part in fleet official git files; do
-        echo "$part $(du -sb "$STICK/$part" | cut -f1)"
-    done
 } > "$STICK/COMPLETE.part" && mv "$STICK/COMPLETE.part" "$STICK/COMPLETE" || die "cannot finish $STICK"
-sync -f "$STICK"
+sync -f "$STICK" || { rm -f "$STICK/COMPLETE"; die "the stick will not hold what was written to it"; }
 echo "write-stick: done, $(du -sh "$STICK" | cut -f1). Unmount it before pulling it out."

@@ -11,33 +11,42 @@
 set -euo pipefail
 
 GATHERD_HOME="/usr/local/lib/gatherd"
-GATHERD_URL="https://github.com/schmonz/gatherd.git"
 STICK="/run/gatherd-stick"
+STICK_CACHE="/run/gatherd-stick-cache"
 
 # A stick filled by fleet/write-stick saves this and REST most of their downloads.
-# As a second pacman cache, which pacman takes a package from when its version is
-# still the current one, and otherwise ignores. Set in pacman.conf and not on the
-# command line, so that it also serves the Sway setup script. scripts/gatherd-stick
-# does the same for REST, but is not here yet.
+# pacman takes a package from a second cache when its version is still the current
+# one, and checks it as it would a download. Set in pacman.conf and not on the
+# command line, so that it also serves the Sway setup script.
+#
+# scripts/gatherd-stick does the same for REST and says why only links to sound
+# packages are offered, but it is not here yet, and must not come from the stick:
+# anybody can label one GATHERD.
 use_stick() {
+    local name
     for _ in 1 2 3 4 5; do
         [[ -e /dev/disk/by-label/GATHERD ]] && break
         sleep 1
     done
     trap let_go_of_stick EXIT
-    mkdir -p "$STICK"
+    mkdir -p "$STICK" "$STICK_CACHE"
     mount -t ext4 -o ro,nosuid,nodev,noexec /dev/disk/by-label/GATHERD "$STICK" 2>/dev/null || return 0
-    if [[ ! -s "$STICK/COMPLETE" ]]; then
-        umount "$STICK"
-        return 0
-    fi
+    [[ -s "$STICK/COMPLETE" && -f "$STICK/SHA256SUMS" ]] || return 0
+    echo "postinstall: checking the USB stick"
+    grep -xE '[0-9a-f]{64}  [a-zA-Z0-9@_+][a-zA-Z0-9@._+:~-]*' "$STICK/SHA256SUMS" > "$STICK_CACHE.sums" || return 0
+    while IFS= read -r name; do
+        if [[ -f "$STICK/official/$name" && ! -L "$STICK/official/$name" ]]; then
+            ln -sf "$STICK/official/$name" "$STICK_CACHE/$name"
+        fi
+    done < <(cd "$STICK/official" && sha256sum --check "$STICK_CACHE.sums" 2>/dev/null | sed -n 's/: OK$//p')
     echo "postinstall: using the USB stick"
-    sed -i "/^\[options\]/a # stick begin\nCacheDir = /var/cache/pacman/pkg/\nCacheDir = $STICK/official/\n# stick end" /etc/pacman.conf
+    sed -i "/^\[options\]/a # stick begin\nCacheDir = /var/cache/pacman/pkg/\nCacheDir = $STICK_CACHE/\n# stick end" /etc/pacman.conf
 }
 
 let_go_of_stick() {
-    sed -i '/^# stick begin$/,/^# stick end$/d' /etc/pacman.conf
-    if mountpoint -q "$STICK"; then umount -l "$STICK"; fi
+    sed -i '/^# stick begin$/,/^# stick end$/d' /etc/pacman.conf || true
+    rm -rf "$STICK_CACHE" "$STICK_CACHE.sums"
+    if mountpoint -q "$STICK"; then umount -l "$STICK" || true; fi
 }
 
 detect_target_user() {
@@ -53,17 +62,7 @@ install_prerequisites() {
 }
 
 install_gatherd() {
-    [[ -d "$GATHERD_HOME/.git" ]] && return 0
-    if [[ -d "$STICK/git/gatherd.git" ]] &&
-        git -c safe.directory='*' clone "$STICK/git/gatherd.git" "$GATHERD_HOME"; then
-        # A head start, not a source: whatever has been pushed since is wanted too.
-        git -C "$GATHERD_HOME" remote set-url origin "$GATHERD_URL"
-        git -C "$GATHERD_HOME" fetch origin && git -C "$GATHERD_HOME" reset --hard origin/main ||
-            echo "postinstall: could not update gatherd; starting with the stick's" >&2
-        return 0
-    fi
-    rm -rf "$GATHERD_HOME"
-    git clone "$GATHERD_URL" "$GATHERD_HOME"
+    [[ -d "$GATHERD_HOME/.git" ]] || git clone "https://github.com/schmonz/gatherd.git" "$GATHERD_HOME"
 }
 
 select_fastest_mirrors() {

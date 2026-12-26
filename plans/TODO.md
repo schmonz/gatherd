@@ -24,8 +24,8 @@ current costs the same again on every upgrade, and today nothing pays it
 (same spec, §1 second paragraph).
 
 **In progress:** no machine builds an AUR or vendored package any more
-(`plans/2026-12-25-fleet-delivery.md`). Next: `plans/2026-12-25-fleet-stick.md`,
-then `plans/2026-12-25-converge-budget.md` for what is still heavy.
+(`plans/2026-12-25-fleet-delivery.md`). Next:
+`plans/2026-12-25-converge-budget.md`, for what is still heavy.
 
 **Open question:** the fleet repo answers the AUR-build part only. Still
 needed:
@@ -232,9 +232,6 @@ replaces the current "iCloud syncs on unlock" verify step.
 - a cooler tmux status bar
 - arch-update: can running the update be less interactive? lots of reading and
   agreeing. Dunno if I want full automatic but fewer interactions for sure
-- Automate preparing a local package mirror on a USB stick (such as Ventoy),
-  for quicker bootstrapping on terrible/absent network
-  → planned: `robust-convergence` Phase 4 (offline USB cache); travel-repave SP2.
 - **Try Netsurf as the captive-portal browser**: now that Netsurf is always
   installed (lightweight fallback), see whether the captive-portal flow
   (`gatherd-prompt-captiveportal`) should open the portal in Netsurf instead of

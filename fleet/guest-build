@@ -16,7 +16,7 @@ Usage: guest-build --src <gatherd checkout> --repo <dir> [--previous <json>]
                    [--official <dir>]
        writes <repo>/results.json, and <repo>/<package>.log for each failure
        --official: also leave there every official package a repave downloads,
-       for the USB stick, with .complete beside them if that worked
+       for the USB stick, and if that worked a list of them in .complete
 """
 import argparse
 import json
@@ -380,7 +380,7 @@ class Fleet:
             if path.name.removesuffix('.sig') not in wanted:
                 subprocess.run(['sudo', 'rm', '-rf', str(path)], check=False)
         if all((target / file).exists() for file in wanted):
-            whole.touch()
+            whole.write_text('\n'.join(sorted(wanted)) + '\n')
 
     def results(self, found):
         packages = []

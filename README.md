@@ -50,6 +50,10 @@ Everything hardware-specific is autodetected per machine (see below), so an unte
 
 Compiling and repackaging AUR software is too much for the machines gatherd is meant for. One capable machine does it for all of them: every night `fleet/build` builds each AUR and vendored package in a throwaway Arch VM, then signs and publishes the results locally. gatherd's machines install from there, over the home network or Tailscale, and build nothing themselves. Set it up on any Linux machine with KVM by running `fleet/install`.
 
+### Before you travel
+
+`fleet/write-stick`, on the same machine, fills a USB stick with nearly everything a repave downloads. Leave it plugged in while you install, and a hotel's network only has to supply package lists, whatever changed since, and the installer's own base system. Run it again just before leaving, since a fresher stick saves more. With no suitable stick plugged in, it prints how to make one.
+
 ## After install
 
 A handful of apps still need a one-time interactive sign-in (1Password, Tailscale, Claude, JetBrains, Zoom, iCloud via rclone). On each login gatherd regenerates a personalized post-setup notes file listing exactly which of those steps are still outstanding on this machine, plus a verification checklist — it doubles as the playbook's living test suite for a fresh repave.

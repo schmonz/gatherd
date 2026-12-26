@@ -45,6 +45,13 @@ push_official() { # unless the last build failed with it: see below
     [ -e "$DIR/official/.suspect" ] || vm_push "$DIR/official/" builder:/fleet/official/
 }
 
+all_there() { # every file the VM said it collected
+    [ -s "$1/.complete" ] || return 1
+    while IFS= read -r name; do
+        [ -f "$1/$name" ] || { say "$name did not arrive"; return 1; }
+    done < "$1/.complete"
+}
+
 tidy() { # keep logs and consoles, drop the rest, for every run there has been
     local run part
     for run in "$DIR/runs"/*/; do
@@ -121,6 +128,16 @@ main() {
         die "the build in the VM did not finish; see $RUN/logs"
     fi
 
+    # Whole or not at all: a stick with half the packages is worth little. And
+    # before the tidying below, because pacman -Sc tidies every cache it has, and
+    # would take whatever is not installed in the VM out of this one.
+    if rm -rf "$DIR/official.new" && vm_pull builder:/fleet/official/ "$DIR/official.new/" &&
+        all_there "$DIR/official.new"; then
+        rm -rf "$DIR/official" && mv "$DIR/official.new" "$DIR/official"
+    else
+        say "could not collect the official packages for the stick; keeping the last set"
+        rm -rf "$DIR/official.new"
+    fi
     # A cache is only worth keeping if it goes out of date gracefully, so drop
     # what is no longer installed, and the fleet's own packages.
     # shellcheck disable=SC2016 # expands in the VM
@@ -128,14 +145,6 @@ main() {
         rm -rf "$DIR/pkgcache.new" &&
         vm_pull root:/var/cache/pacman/pkg/ "$DIR/pkgcache.new/"; then
         rm -rf "$DIR/pkgcache" && mv "$DIR/pkgcache.new" "$DIR/pkgcache"
-    fi
-    # Whole or not at all: a stick with half the packages is worth little.
-    if rm -rf "$DIR/official.new" && vm_pull builder:/fleet/official/ "$DIR/official.new/" &&
-        [ -e "$DIR/official.new/.complete" ]; then
-        rm -rf "$DIR/official" && mv "$DIR/official.new" "$DIR/official"
-    else
-        say "could not collect the official packages for the stick; keeping the last set"
-        rm -rf "$DIR/official.new"
     fi
     vm_stop
 

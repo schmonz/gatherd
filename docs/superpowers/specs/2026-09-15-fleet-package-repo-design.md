@@ -162,14 +162,20 @@ One command on pet-power-plant writes it:
 
 - the fleet packages and their signed manifest
 - every official package gatherd installs, base system included, as a pacman
-  cache
-- the dotfiles repo and the files REST downloads directly (web app icons,
-  Vencord, git-built drivers)
+  cache, and what each should hash to
+- the browser extension REST downloads, which is signed
 
 Official packages are used as an extra pacman `CacheDir`, not as a repo. pacman
 still reads current databases from the network, takes a file from the stick when
 its version is current, and downloads only what has changed. The stick can be
-old without causing a partial upgrade.
+old without causing a partial upgrade. pacman is shown links to the packages that
+still hash right, because one that has gone bad aborts its whole transaction.
+
+**Nothing on it is trusted for being on it.** Anybody can label a stick `GATHERD`,
+and root would use it. Everything it carries is signed and checked by the code
+that checks downloads. It carries no git repositories: an earlier draft had
+mirrors of the dotfiles and of gatherd itself, under 10 MB, and review showed two
+ways they gave root to whoever made the stick. Those come from the network.
 
 It is about 5 GiB. Hardware-gated packages are included. It is worth rewriting
 just before a trip: the older it is, the more official packages have moved on and

@@ -186,6 +186,13 @@ def download(url):
     return blob
 
 
+def check(blob, ext_id):
+    """Return the archive and its key, or exit: it must be signed, and as ext_id."""
+    public_key, signature, signed_header, archive = parse_crx(blob, ext_id)
+    verify_signature(public_key, signature, signed_header, archive)
+    return archive, public_key
+
+
 def main():
     if len(sys.argv) != 3:
         die("usage: gatherd-fetch-browser-extension <dest-dir> <extension-id>")
@@ -195,17 +202,17 @@ def main():
 
     url = CRX_URL.format(ext_id=ext_id)
     # A USB stick may have it (fleet/write-stick). It is the same signed file and
-    # goes through the same checks, so a bad one is refused, not trusted.
+    # goes through the same checks, and if it fails them there is the network.
     stick = os.environ.get("GATHERD_STICK")
     local = os.path.join(stick, "files/extensions", f"{ext_id}.crx") if stick else ""
+    checked = None
     if local and os.path.isfile(local):
-        with open(local, "rb") as handle:
-            blob = handle.read()
-    else:
-        blob = download(url)
-
-    public_key, signature, signed_header, archive = parse_crx(blob, ext_id)
-    verify_signature(public_key, signature, signed_header, archive)
+        try:
+            with open(local, "rb") as handle:
+                checked = check(handle.read(), ext_id)
+        except (OSError, SystemExit):
+            print(f"the stick's copy of {ext_id} is no good; downloading it", file=sys.stderr)
+    archive, public_key = checked or check(download(url), ext_id)
 
     os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
     unpack(io.BytesIO(archive), public_key, dest)

@@ -34,7 +34,10 @@
 # comes to the same thing for this run: whatever is already here gets installed.
 - name: Fetch this machine's fleet packages
   ansible.builtin.command:
-    argv: "{{ [setup_dir ~ '/scripts/gatherd-fetch-fleet', '--want'] + fleet_wanted }}"
+    argv: >-
+      {{ [setup_dir ~ '/scripts/gatherd-fetch-fleet']
+         + (['--stick', lookup('env', 'GATHERD_STICK')] if lookup('env', 'GATHERD_STICK') else [])
+         + ['--want'] + fleet_wanted }}
   register: _fleet_fetch
   changed_when: false
   failed_when: false

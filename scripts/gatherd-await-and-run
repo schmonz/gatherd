@@ -135,6 +135,12 @@ if [ "$needs_network" = yes ]; then
         fi
         sleep 2
     done
+    # After the wait, not instead of it: with a stick pacman still needs current
+    # databases, and only what changed since the stick was written is downloaded.
+    if "$gatherd_home/scripts/gatherd-stick" start; then
+        # shellcheck disable=SC2046 # one assignment to a word, by design
+        export GATHERD_STICK=/run/gatherd/stick $("$gatherd_home/scripts/gatherd-stick" env)
+    fi
 fi
 
 # ansible resolves ansible.cfg from the working directory.
@@ -164,6 +170,8 @@ if command -v systemd-inhibit >/dev/null 2>&1; then
 else
     play && rc=0 || rc=$?
 fi
+
+[ -z "${GATHERD_STICK:-}" ] || "$gatherd_home/scripts/gatherd-stick" stop
 
 mark_finished
 exit "$rc"

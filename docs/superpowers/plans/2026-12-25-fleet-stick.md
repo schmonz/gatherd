@@ -23,7 +23,7 @@
 - pacman with a second, read-only `CacheDir` holding a package and its `.sig`: uses it, downloads only what is absent from it, and works with every mirror unreachable. A damaged file there is ignored and downloaded again. A `CacheDir` that does not exist produces no error.
 - `CacheDir` lines work from a file named by `Include` inside `[options]`. With that file empty, pacman uses its default.
 - Base install 1.69 GiB (891 packages); what gatherd adds, 2.77 GiB, of which 1.98 is fleet packages.
-- Direct downloads on a converged machine: browser extensions 46M; Waterfox profiles 241M, nearly all the speech model; Vencord 4.1M; web app icons 1.6M; dotfiles under 1M.
+- Direct downloads on a converged machine: browser extensions 46M; Waterfox profiles 241M, of which the speech model is about 44M; Vencord 4.1M; web app icons 1.6M; dotfiles under 1M.
 - `GIT_CONFIG_COUNT`/`KEY`/`VALUE` with `insteadOf` clones from a local mirror while the clone's stored `origin` stays the real URL.
 
 ## Review Focus

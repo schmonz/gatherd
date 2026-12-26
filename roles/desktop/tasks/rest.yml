@@ -201,6 +201,9 @@
   # is what this condition was added for given failed_when: false.
   changed_when: _speech_model_warm.rc == 0 and _speech_model_warm.start is not none
   failed_when: false
+  # 44 MB, and only a running Waterfox can fetch it, so a stick cannot carry it.
+  # Somebody using a stick is short of network: Waterfox gets it on first use.
+  when: not lookup('env', 'GATHERD_STICK')
 
 - name: Re-create web app desktop entries now the extensions are on disk
   ansible.builtin.import_tasks: web_app_entries.yml

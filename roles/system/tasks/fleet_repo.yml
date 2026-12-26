@@ -29,6 +29,23 @@
     force: false
     mode: '0644'
 
+# scripts/gatherd-stick writes a second CacheDir in here while a USB stick is in
+# use. The file comes first, because pacman will not start without a file its
+# configuration includes.
+- name: Make room for a USB stick's package cache
+  ansible.builtin.copy:
+    dest: /etc/pacman.d/gatherd-cachedir.conf
+    content: ''
+    force: false
+    mode: '0644'
+
+- name: Let pacman use a USB stick's package cache
+  ansible.builtin.lineinfile:
+    path: /etc/pacman.conf
+    insertafter: '^\[options\]'
+    line: Include = /etc/pacman.d/gatherd-cachedir.conf
+  notify: Etckeeper commit
+
 - name: Look for the fleet builder's key in pacman's keyring
   ansible.builtin.command: "gpg --homedir /etc/pacman.d/gnupg --batch --list-sigs --with-colons {{ fleet_key }}"
   register: _fleet_key

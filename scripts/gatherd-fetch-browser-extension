@@ -173,14 +173,7 @@ def unpack(archive_bytes, public_key, dest):
         shutil.rmtree(staging, ignore_errors=True)
 
 
-def main():
-    if len(sys.argv) != 3:
-        die("usage: gatherd-fetch-browser-extension <dest-dir> <extension-id>")
-    dest, ext_id = sys.argv[1], sys.argv[2]
-    if len(ext_id) != 32 or not all("a" <= c <= "p" for c in ext_id):
-        die(f"{ext_id!r} is not a Chrome extension id")
-
-    url = CRX_URL.format(ext_id=ext_id)
+def download(url):
     try:
         blob = subprocess.run(
             ["curl", "-fsSL", "--max-time", "120", url],
@@ -190,6 +183,26 @@ def main():
         die(f"download failed (curl exit {exc.returncode})")
     if not blob:
         die("download was empty")
+    return blob
+
+
+def main():
+    if len(sys.argv) != 3:
+        die("usage: gatherd-fetch-browser-extension <dest-dir> <extension-id>")
+    dest, ext_id = sys.argv[1], sys.argv[2]
+    if len(ext_id) != 32 or not all("a" <= c <= "p" for c in ext_id):
+        die(f"{ext_id!r} is not a Chrome extension id")
+
+    url = CRX_URL.format(ext_id=ext_id)
+    # A USB stick may have it (fleet/write-stick). It is the same signed file and
+    # goes through the same checks, so a bad one is refused, not trusted.
+    stick = os.environ.get("GATHERD_STICK")
+    local = os.path.join(stick, "files/extensions", f"{ext_id}.crx") if stick else ""
+    if local and os.path.isfile(local):
+        with open(local, "rb") as handle:
+            blob = handle.read()
+    else:
+        blob = download(url)
 
     public_key, signature, signed_header, archive = parse_crx(blob, ext_id)
     verify_signature(public_key, signature, signed_header, archive)

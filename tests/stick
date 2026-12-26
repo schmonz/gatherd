@@ -1,0 +1,77 @@
+#!/bin/bash
+# Tests for gatherd-stick, with a real ext4 image where the kernel allows an
+# unprivileged mount and a stubbed mount(8) where it does not, which is here.
+#
+# Usage: tests/stick
+set -u
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+PASS=0
+FAIL=0
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK"/{bin,by-label,run,etc,media/fleet,media/official,media/git/dotfiles.git,media/files}
+ok()     { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+bad()    { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; cat "$WORK/out"; }
+assert() { local d=$1; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
+refute() { local d=$1; shift; if "$@"; then bad "$d"; else ok "$d"; fi; }
+# "Mounting" links the media in; what is under test is everything around that.
+cat > "$WORK/bin/mount" <<S
+#!/bin/sh
+echo "mount \$*" >> "$WORK/calls"
+[ ! -e "$WORK/unmountable" ] || exit 32
+for at; do :; done
+rmdir "\$at" && ln -s "$WORK/media" "\$at"
+S
+cat > "$WORK/bin/umount" <<S
+#!/bin/sh
+echo "umount \$*" >> "$WORK/calls"
+for at; do :; done
+rm "\$at" && mkdir "\$at"
+S
+cat > "$WORK/bin/mountpoint" <<'S'
+#!/bin/sh
+for at; do :; done
+[ -L "$at" ]
+S
+chmod +x "$WORK/bin/"*
+export GATHERD_STICK_DEVICE="$WORK/by-label/GATHERD" GATHERD_RUN_DIR="$WORK/run" \
+    GATHERD_CACHEDIR_CONF="$WORK/etc/cachedir.conf" GATHERD_STICK_PATIENCE=1
+stick() { : > "$WORK/calls"; PATH="$WORK/bin:$PATH" "$REPO/scripts/gatherd-stick" "$@" > "$WORK/out" 2>&1; }
+rc() { local d=$1 want=$2; shift 2; stick "$@"; local got=$?; if [ "$got" = "$want" ]; then ok "$d"; else bad "$d (want $want got $got)"; fi; }
+caches() { pacman-conf --config "$WORK/pacman.conf" CacheDir | tr '\n' ' '; }
+printf '[options]\nInclude = %s\n' "$WORK/etc/cachedir.conf" > "$WORK/pacman.conf"; : > "$WORK/etc/cachedir.conf"
+S="$WORK/run/stick"
+
+rc "no stick" 3 start
+assert "leaves pacman's cache alone" test "$(caches)" = "/var/cache/pacman/pkg/ "
+rc "stopping what was never started is fine" 0 stop
+: > "$GATHERD_STICK_DEVICE"
+rc "a stick that was not finished" 3 start
+refute "is not left mounted" test -L "$S"
+assert "or used" test "$(caches)" = "/var/cache/pacman/pkg/ "
+echo 'built_at 2030-01-01T00:00:00Z' > "$WORK/media/COMPLETE"
+rc "a finished one is used" 0 start
+assert "read-only, with nothing on it to be trusted" grep -qE 'mount .*-t ext4 .*ro,nosuid,nodev,noexec' "$WORK/calls"
+assert "as pacman's second cache" test "$(caches)" = "/var/cache/pacman/pkg/ $S/official/ "
+rc "starting twice is fine" 0 start
+stick env
+assert "git is pointed at the mirrors there are" grep -qF "GIT_CONFIG_KEY_0=url.file://$S/git/dotfiles.git.insteadOf" "$WORK/out"
+assert "for the address gatherd clones" grep -qF 'GIT_CONFIG_VALUE_0=https://github.com/schmonz/dotfiles.git' "$WORK/out"
+# shellcheck disable=SC2046
+assert "in a form env(1) takes" sh -c "env \$(cat '$WORK/out') sh -c 'test \"\$GIT_CONFIG_COUNT\" = 1'"
+rc "stop" 0 stop
+refute "unmounts it" test -L "$S"
+assert "and gives pacman its one cache back" test "$(caches)" = "/var/cache/pacman/pkg/ "
+rc "twice is fine" 0 stop
+stick env; assert "without a stick, env says nothing" test ! -s "$WORK/out"
+: > "$WORK/unmountable"
+rc "a stick that will not mount" 3 start
+assert "is no worse than none" test "$(caches)" = "/var/cache/pacman/pkg/ "
+rm "$WORK/unmountable"
+stick start; rm "$S"; mkdir "$S"        # pulled out, and the mount gone with it
+rc "a stick that vanished can be stopped" 0 stop
+assert "and pacman is back to one cache" test "$(caches)" = "/var/cache/pacman/pkg/ "
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

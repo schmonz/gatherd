@@ -1,0 +1,67 @@
+#!/bin/sh
+# Use a USB stick filled by fleet/write-stick, if one is plugged in.
+#
+# The stick is a shortcut and never a requirement. Whatever is wrong with it, the
+# answer is "no stick" and the network does the work. Nothing on it is trusted
+# because it is on it: fleet packages are checked against the builder's signature,
+# official ones against Arch's, by the same code that checks what is downloaded.
+# The git mirrors are not signed, so they are only used to save a new machine a
+# clone, and the clone's origin stays the real address.
+#
+# Usage: gatherd-stick start   mount it; exit 0 if it is in use, 3 if there is none
+#        gatherd-stick stop    let go of it; always safe
+#        gatherd-stick env     print the environment that makes git use the mirrors
+set -u
+
+device="${GATHERD_STICK_DEVICE:-/dev/disk/by-label/GATHERD}"
+at="${GATHERD_RUN_DIR:-/run/gatherd}/stick"
+# Included from pacman.conf's [options]. Empty, pacman has its usual one cache.
+conf="${GATHERD_CACHEDIR_CONF:-/etc/pacman.d/gatherd-cachedir.conf}"
+
+no_stick() {
+    echo "gatherd-stick: $1" >&2
+    stop
+    exit 3
+}
+
+stop() {
+    : > "$conf"
+    # Lazily, because something may still be reading, or it may have been pulled.
+    if mountpoint -q "$at"; then umount -l "$at"; fi
+    return 0
+}
+
+case "${1:-}" in
+start)
+    # Plugged in or not, a USB disk may take a while to be noticed at boot.
+    waited=0
+    until [ -e "$device" ]; do
+        [ "$waited" -lt "${GATHERD_STICK_PATIENCE:-15}" ] || no_stick "none is plugged in"
+        sleep 1
+        waited=$((waited + 1))
+    done
+    mkdir -p "$at"
+    if ! mountpoint -q "$at"; then
+        mount -t ext4 -o ro,nosuid,nodev,noexec "$device" "$at" || no_stick "it will not mount"
+    fi
+    [ -s "$at/COMPLETE" ] || no_stick "it was never finished; run fleet/write-stick again"
+    printf 'CacheDir = /var/cache/pacman/pkg/\nCacheDir = %s/official/\n' "$at" > "$conf"
+    echo "gatherd-stick: using the one from $(sed -n 's/^built_at //p' "$at/COMPLETE")"
+    ;;
+stop) stop ;;
+env)
+    [ -s "$at/COMPLETE" ] || exit 0
+    n=0
+    for mirror in "$at"/git/*.git; do
+        [ -d "$mirror" ] || continue
+        # Its own idea of where it came from is what gatherd clones.
+        url=$(git -c safe.directory="$mirror" -C "$mirror" config --get remote.origin.url 2>/dev/null) ||
+            url="https://github.com/schmonz/$(basename "$mirror")"
+        echo "GIT_CONFIG_KEY_$n=url.file://$mirror.insteadOf"
+        echo "GIT_CONFIG_VALUE_$n=$url"
+        n=$((n + 1))
+    done
+    [ "$n" -eq 0 ] || echo "GIT_CONFIG_COUNT=$n"
+    ;;
+*) echo "usage: ${0##*/} start|stop|env" >&2; exit 2 ;;
+esac

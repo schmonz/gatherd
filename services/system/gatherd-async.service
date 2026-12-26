@@ -17,6 +17,8 @@ Wants=network-online.target nss-lookup.target
 Type=simple
 ExecStartPre=-/usr/local/lib/gatherd/scripts/gatherd-retry-rest --note
 ExecStart=/usr/local/lib/gatherd/scripts/gatherd-await-and-run --needs-network /etc/gatherd/async-complete /usr/local/lib/gatherd/site-async.yml
+# However it ends, pacman must not be left pointing at a stick.
+ExecStopPost=-/usr/local/lib/gatherd/scripts/gatherd-stick stop
 StandardOutput=journal+console
 StandardError=journal+console
 

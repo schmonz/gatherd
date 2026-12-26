@@ -20,8 +20,7 @@ STICK="/run/gatherd-stick"
 # command line, so that it also serves the Sway setup script. scripts/gatherd-stick
 # does the same for REST, but is not here yet.
 use_stick() {
-    local waited
-    for waited in 1 2 3 4 5; do
+    for _ in 1 2 3 4 5; do
         [[ -e /dev/disk/by-label/GATHERD ]] && break
         sleep 1
     done
@@ -33,11 +32,11 @@ use_stick() {
         return 0
     fi
     echo "postinstall: using the USB stick"
-    sed -i "/^\[options\]/a CacheDir = /var/cache/pacman/pkg/ #stick\nCacheDir = $STICK/official/ #stick" /etc/pacman.conf
+    sed -i "/^\[options\]/a # stick begin\nCacheDir = /var/cache/pacman/pkg/\nCacheDir = $STICK/official/\n# stick end" /etc/pacman.conf
 }
 
 let_go_of_stick() {
-    sed -i '/^CacheDir = .* #stick$/d' /etc/pacman.conf
+    sed -i '/^# stick begin$/,/^# stick end$/d' /etc/pacman.conf
     if mountpoint -q "$STICK"; then umount -l "$STICK"; fi
 }
 

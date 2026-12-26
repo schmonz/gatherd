@@ -22,6 +22,21 @@ The model is kept in the profile as ordinary files, `storage/default/moz-extensi
 - `roles/fleet/tasks/configure.yml` copies it into a Waterfox web app profile that has never been started, and writes the id to its `prefs.js`. Never to `user.js`, which is applied at every start and would reset the other add-ons' ids. A profile that has been started already is left alone.
 - If the add-on ever changes how it stores models, it downloads one, as today.
 
+## Results, 2026-12-26
+
+A fresh converge on 2 CPUs and 2G, from pet-power-plant at bda6ff0:
+
+| | CPU | Memory | Received | Written |
+|---|---|---|---|---|
+| CORE | 236s | 104M | 0 | 31 MB |
+| REST | 496s | 375M | 3484 MB | 12.0 GB |
+
+Memory is anonymous memory. It was 989M before the speech model stopped being fetched by a browser. The three costliest tasks are the package transactions and the hashing of 2.7 GB; nothing else is over 25s.
+
+**These are slow seconds.** The host was at 97 C with its fan at full speed, and ran the reference loop in 10.05s where atm-card takes 1.64. A CPU second here is about a sixth of one there. The limits in `tests/budget.json` are written for that speed, with 40% to spare on totals, and `check-budget` declines to judge at a very different one. If the machine is ever cooled, measure again and replace them.
+
+Pipelining was not measured apart from the rest: Ansible turns it off for tasks that go through `su`, so it only helps root's.
+
 ## Global Constraints
 
 - The requirement, from the TODO: a step that compiles, repackages hundreds of MB, or needs gigabytes of RAM does not belong on the machine being configured.

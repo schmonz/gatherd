@@ -1,7 +1,33 @@
 {
- "reference_seconds": 1.0,
- "units": {"core": {}, "rest": {}},
+ "reference_seconds": 10.0,
+ "units": {
+  "core": {
+   "cpu_seconds": 330,
+   "memory_peak": 157286400,
+   "rx_bytes": 5000000,
+   "written_bytes": 60000000
+  },
+  "rest": {
+   "cpu_seconds": 700,
+   "memory_peak": 629145600,
+   "rx_bytes": 4500000000,
+   "written_bytes": 15000000000
+  }
+ },
+ "elsewhere_cpu_seconds": 160,
  "task_cpu_seconds": 60,
- "elsewhere_cpu_seconds": 60,
- "excused": {}
+ "excused": {
+  "system : Install packages": {
+   "cpu_seconds": 160,
+   "reason": "one transaction for every official package gatherd adds"
+  },
+  "fleet : Install fleet packages": {
+   "cpu_seconds": 130,
+   "reason": "one transaction for every fleet package"
+  },
+  "fleet : Fetch this machine's fleet packages": {
+   "cpu_seconds": 110,
+   "reason": "hashes and checks 2.7 GB"
+  }
+ }
 }

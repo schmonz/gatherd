@@ -12,14 +12,15 @@ or work could be moved out of a converge into a service it starts.
 
 A CPU second is not a fixed amount of work: on a busy host the same converge
 measured twice as many. So the VM also times a fixed loop, before CORE, between the
-two and after REST, and each unit's CPU is scaled by the ones around it. Past 2.5
-times the reference, or when the two disagree by half, scaling would be guessing.
+two and after REST, and each unit's CPU is scaled by the ones around it. More than
+2.5 times slower or faster than the reference, or when the two disagree by half,
+scaling would be guessing.
 """
 import json
 import sys
 from pathlib import Path
 
-TOO_BUSY = 2.5
+TOO_DIFFERENT = 2.5
 UNITS = {'cpu_seconds': (1, 's of CPU'), 'memory_peak': (1 << 20, ' MB of memory'),
          'rx_bytes': (10 ** 6, ' MB downloaded'), 'written_bytes': (10 ** 6, ' MB written')}
 
@@ -31,9 +32,10 @@ def shown(measure, value):
 
 def speed(samples, reference):
     """How many times slower than the reference this was, or None if unclear."""
-    if max(samples) > 1.5 * min(samples) or sum(samples) / len(samples) > TOO_BUSY * reference:
+    factor = sum(samples) / len(samples) / reference
+    if max(samples) > 1.5 * min(samples) or not 1 / TOO_DIFFERENT <= factor <= TOO_DIFFERENT:
         return None
-    return sum(samples) / len(samples) / reference
+    return factor
 
 
 def check(measured, budget):
@@ -91,8 +93,9 @@ def main():
         print(f'check-budget: {failure!r}', file=sys.stderr)
         return 2
     if not clear:
-        print('The host was too busy to judge CPU: a fixed loop ran too slowly, or not at one speed. '
-              'Run this again later.')
+        print('I cannot judge CPU from this: a fixed loop ran at an uneven speed, or one too far from '
+              'the budget\'s. If the host is busy, run this again later. If it has changed for good, '
+              'measure afresh and write new limits with a new reference_seconds.')
     if problems:
         print('Over budget. gatherd is for small old machines; see "Converge budget" in CLAUDE.md.\n')
         for problem in problems:

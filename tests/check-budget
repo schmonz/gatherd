@@ -64,8 +64,10 @@ check('and more than that is still too much', 1,
 check('each unit is scaled by the speed around it, not the average', 1,
       altered(lambda u: u['core']['total'].update(cpu_seconds=120), [2.0, 2.0, 2.9]), 'core: 120s of CPU')
 check('on one too busy to tell, that is the answer, not a pass', 3,
-      altered(lambda u: u['rest']['total'].update(cpu_seconds=9000), [5.1, 5.1, 5.1]), 'too busy to judge CPU')
-check('nor when its speed changed half way', 3, altered(lambda u: None, [2.0, 2.0, 3.2]), 'too busy to judge CPU')
+      altered(lambda u: u['rest']['total'].update(cpu_seconds=9000), [5.1, 5.1, 5.1]), 'cannot judge CPU')
+check('nor on one so much faster that the limits mean something else', 3,
+      altered(lambda u: u['rest']['total'].update(cpu_seconds=9000), [0.7, 0.7, 0.7]), 'cannot judge CPU')
+check('nor when its speed changed half way', 3, altered(lambda u: None, [2.0, 2.0, 3.2]), 'cannot judge CPU')
 check('what can be judged still is', 1,
       altered(lambda u: u['rest']['total'].update(rx_bytes=2 * 10 ** 9), [5.1, 5.1, 5.1]), '2000 MB downloaded')
 check('no reference, no judgement', 1, {k: v for k, v in GOOD.items() if k != 'reference_seconds'}, 'reference')

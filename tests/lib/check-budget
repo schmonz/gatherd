@@ -6,11 +6,17 @@ Usage: check-budget <converge.json> <budget.json>
 
 The totals catch many small additions. The limit on any one task is what catches
 a new compile, which can hide inside a total that has room.
+
+A CPU second is not a fixed amount of work: on a busy host the same converge
+measured twice as many. So the VM also times a fixed loop, reference_seconds, and
+CPU is scaled by how that compares with the budget's. Past 2.5 times, the scaling
+is a guess and CPU is left alone, out loud.
 """
 import json
 import sys
 from pathlib import Path
 
+TOO_BUSY = 2.5
 UNITS = {'cpu_seconds': (1, 's of CPU'), 'memory_peak': (1 << 20, ' MB of memory'),
          'rx_bytes': (10 ** 6, ' MB downloaded'), 'written_bytes': (10 ** 6, ' MB written')}
 
@@ -20,8 +26,23 @@ def shown(measure, value):
     return f'{value / scale:.0f}{unit}'
 
 
+def scaled(measured, factor):
+    """The same figures, with CPU as the reference machine would have spent it."""
+    def rescale(row):
+        return {key: value / factor if key == 'cpu_seconds' else value for key, value in row.items()}
+    return {unit: {'tasks': [rescale(task) for task in part['tasks']], 'total': rescale(part['total'])}
+            for unit, part in measured['units'].items()}
+
+
 def check(measured, budget):
     problems = []
+    if not measured.get('reference_seconds'):
+        return ['the reference loop was not timed, so nothing says what a CPU second was worth']
+    factor = measured['reference_seconds'] / budget['reference_seconds']
+    judge_cpu = factor <= TOO_BUSY
+    if not judge_cpu:
+        print(f'The host was too busy to judge CPU: it ran at 1/{factor:.1f} of its usual speed. Run this again later.')
+    measured = {'units': scaled(measured, factor)}
     tasks = [dict(task, unit=unit) for unit, part in measured['units'].items() for task in part['tasks']]
     for unit, limits in budget['units'].items():
         part = measured['units'].get(unit)
@@ -32,14 +53,14 @@ def check(measured, budget):
             value = part['total'].get(measure)
             if value is None:
                 problems.append(f'{unit}: {measure} was not measured')
-            elif value > limit:
+            elif value > limit and (judge_cpu or measure != 'cpu_seconds'):
                 worst = sorted(part['tasks'], key=lambda t: -t[measure])[:3]
                 problems.append(
                     f'{unit}: {shown(measure, value)}, over the limit of {shown(measure, limit)}. Most of it:'
                     + ''.join(f'\n      {shown(measure, t[measure])}  {t["task"]}' for t in worst))
     limit, excused = budget['task_cpu_seconds'], budget['excused']
     for task in tasks:
-        if task['cpu_seconds'] > limit and task['task'] not in excused:
+        if judge_cpu and task['cpu_seconds'] > limit and task['task'] not in excused:
             problems.append(f'{task["unit"]}: "{task["task"]}" ({task["file"]}) took '
                             f'{task["cpu_seconds"]:.0f}s of CPU; no task may take over {limit}')
     names = {task['task'] for task in tasks}

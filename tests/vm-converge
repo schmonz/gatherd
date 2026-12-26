@@ -416,8 +416,11 @@ scenario_budget() { # measure a fresh converge, and hold it to tests/budget.json
     boot budget
     fleet_at "$(serve_fleet)"
     measure
+    REFERENCE=$(reference)
     assert "CORE converges" core
+    REFERENCE="$REFERENCE $(reference)"
     assert "REST converges" rest
+    REFERENCE="$REFERENCE $(reference)"
     measured
     assert "it is within budget" "$REPO/tests/lib/check-budget" "$MEASURED" "$REPO/tests/budget.json"
 }
@@ -435,6 +438,10 @@ CONF"
 
 others() { in_vm "systemctl show '*.service' '*.slice' -p Id -p CPUUsageNSec"; }
 
+reference() { # how long a fixed loop takes here, now; see tests/lib/check-budget
+    in_vm "python3 -c 'import time; t = time.process_time(); sum(i * i for i in range(20000000)); print(time.process_time() - t)'"
+}
+
 measured() { # gather the figures, and what else the machine did once REST ended
     MEASURED="$DIR/measured/$(git -C "$REPO" rev-parse --short HEAD)-$([ "$SMALL" = yes ] && echo small || echo full).json"
     mkdir -p "$DIR/measured"
@@ -444,7 +451,7 @@ measured() { # gather the figures, and what else the machine did once REST ended
     echo "     watching for ten minutes what goes on afterwards"
     sleep 600
     others > "$RUN/others.after"
-    python3 - "$RUN" "$(in_vm "df --output=used -B1 / | tail -1")" > "$MEASURED" <<'PY'
+    python3 - "$RUN" "$(in_vm "df --output=used -B1 / | tail -1")" $REFERENCE > "$MEASURED" <<'PY'
 import json, sys
 from pathlib import Path
 run = Path(sys.argv[1])
@@ -458,7 +465,8 @@ def usage(name):
     return {b['Id']: int(b['CPUUsageNSec']) for b in blocks if b.get('CPUUsageNSec', '').isdigit()}
 before, after = usage('others.before'), usage('others.after')
 later = {u: round((ns - before.get(u, 0)) / 1e9, 1) for u, ns in after.items() if ns - before.get(u, 0) > 1e9}
-print(json.dumps({'units': units, 'afterwards_cpu_seconds': dict(sorted(later.items(), key=lambda i: -i[1])),
+reference = [float(arg) for arg in sys.argv[3:]]
+print(json.dumps({'reference_seconds': sum(reference) / len(reference), 'units': units, 'afterwards_cpu_seconds': dict(sorted(later.items(), key=lambda i: -i[1])),
                   'disk_used': int(sys.argv[2])}, indent=1))
 PY
     echo "     figures in $MEASURED"

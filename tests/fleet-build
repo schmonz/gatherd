@@ -36,7 +36,13 @@ vm_start() { say "start $1 $2"; : > "$2/disk.qcow2"; : > "$2/seed.iso"; mkdir "$
 vm_update() { say update; }
 vm_ssh() { say "ssh $*"; case "$*" in *guest-build*) [ ! -e "$STUB/guest-dies" ] ;; esac; }
 vm_push() { say "push $1 $2"; [ -e "$1" ]; }
-vm_pull() { say "pull $1 $2"; mkdir -p "$2"; : > "$2/results.json"; : > "$2/zoom.log"; }
+vm_pull() {
+    say "pull $1 $2"; mkdir -p "$2"
+    case $1 in
+    */official/) echo new > "$2/bash.zst"; [ -e "$STUB/no-closure" ] || : > "$2/.complete" ;;
+    *) : > "$2/results.json"; : > "$2/zoom.log" ;;
+    esac
+}
 vm_stop() { say stop; }
 trap 'say trapped' EXIT
 LIB
@@ -68,6 +74,16 @@ eq "nor anything else that only the VM needed" "console.1.log logs previous.json
     "$(find "$run" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//' | sed 's/ logs$/ logs previous.json/')"
 assert "the console is" test -e "$run/console.1.log"
 assert "and so are the build logs" test -e "$run/logs/zoom.log"
+
+assert "the official packages are kept for the stick" grep -q new "$GATHERD_FLEET_DIR/official/bash.zst"
+echo good > "$GATHERD_FLEET_DIR/official/bash.zst"; touch "$STUB/no-closure"; night; rm "$STUB/no-closure"
+assert "half a set does not replace a whole one" grep -q good "$GATHERD_FLEET_DIR/official/bash.zst"
+touch "$STUB/guest-dies"; night; rm "$STUB/guest-dies"
+assert "nor does a failed build cost it" grep -q good "$GATHERD_FLEET_DIR/official/bash.zst"
+night
+refute "but the next VM starts without it, in case it was the cause" called "push $GATHERD_FLEET_DIR/official/"
+night
+assert "and the one after has it again" called "push $GATHERD_FLEET_DIR/official/"
 
 # 2. The builder follows main, starting with the run that notices.
 sed -i 's/^vm_update() {/vm_update() { say new-library;/' "$WORK/origin/fleet/vm.sh"

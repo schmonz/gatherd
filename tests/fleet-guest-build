@@ -65,11 +65,21 @@ STUBS = {
     'sudo': '#!/bin/sh\nexec "$@"\n',
     'pacman': '''#!/usr/bin/env python3
 from stublib import *
-a = sys.argv[1:]; log('pacman', *a); names = [x for x in a[1:] if not x.startswith('-')]
+a = sys.argv[1:]; log('pacman', *a)
+valued = ('--config', '--dbpath', '--cachedir', '--print-format')
+names = [x for i, x in enumerate(a) if i and not x.startswith('-') and a[i-1] not in valued]
 missing = [n for n in names if (S/'missing'/n).exists()]
 if a[0] == '-Q': print(a[1], (S/f'installed-{a[1]}').read_text())
 if a[0] == '-Sp' and missing:
     print(*(f'error: target not found: {n}' for n in missing), sep='\\n', file=sys.stderr); sys.exit(1)
+if a[0] == '-Sp' and '--dbpath' in a:
+    if (S/'closure-fails').exists(): sys.exit(1)
+    for n in names:
+        print('gatherd-fleet' if n in entries() else 'core', n + '-1-1-any.pkg.tar.zst', n)
+if a[0] == '-Sw':
+    d = Path(a[a.index('--cachedir') + 1])
+    for n in names:
+        for x in ('', '.sig'): (d / (n + '-1-1-any.pkg.tar.zst' + x)).write_text('')
 if a[0] == '-S':
     if missing: sys.exit(1)
     for n in names:
@@ -150,7 +160,7 @@ class World:
         self.dir = Path(tempfile.mkdtemp())
         for d in ('bin', 'aur', 'fail', 'slow', 'noinstall', 'missing', 'findings', 'inst', 'needs', 'vcs', 'deps', 'repo',
                   'src/scripts', 'src/packaging/vend', 'src/packaging/aurutils',
-                  'src/group_vars/all', 'etc'):
+                  'src/group_vars/all', 'src/tests', 'etc', 'official'):
             (self.dir / d).mkdir(parents=True)
         (self.dir / 'bin/stublib.py').write_text(STUBLIB)
         for name, text in STUBS.items():
@@ -164,6 +174,7 @@ class World:
             'pkgname=aurutils\npkgver=23.3\npkgrel=1\n')
         (self.dir / 'src/group_vars/all/main.yml').write_text(
             'fleet_rebuild_with:\n  plug: [host]\n')
+        (self.dir / 'src/tests/base-manifest.txt').write_text('# arch: x86_64\nbase-one\n')
         (self.dir / 'installed-host').write_text('5-1')
         self.offer(**aur)
         self.list(*(f'aur {n}' for n in aur), 'vendored vend')
@@ -195,7 +206,8 @@ class World:
         repo = self.dir / 'repo'
         for old in repo.glob('gatherd-fleet.db*'):
             old.unlink()
-        args = [str(SCRIPT), '--src', str(self.dir / 'src'), '--repo', str(repo)]
+        args = [str(SCRIPT), '--src', str(self.dir / 'src'), '--repo', str(repo),
+                '--official', str(self.dir / 'official')]
         if self.previous:
             path = self.dir / 'previous.json'
             path.write_text(json.dumps(self.previous))
@@ -413,6 +425,24 @@ check('nothing changed, nothing rebuilt', w.file('plug') == f('plug', '1-1'))
 w.night()
 check('its host changed, so it is rebuilt', w.file('plug') == f('plug', '1-1.1'), w.log)
 check('and the record moves on', w.entry('plug')['built_against'] == {'host': '5-2'})
+w.done()
+
+# The official packages a repave downloads, for the stick.
+w = World(one='1-1')
+(w.dir / 'official/stale-1-1-any.pkg.tar.zst').write_text('')
+w.night()
+got = sorted(p.name for p in (w.dir / 'official').glob('*.zst'))
+check('the base system and what gatherd adds are collected',
+      got == ['base-one-1-1-any.pkg.tar.zst', 'official-one-1-1-any.pkg.tar.zst'], got)
+check('with their signatures', (w.dir / 'official/base-one-1-1-any.pkg.tar.zst.sig').exists())
+check('and marked as whole', (w.dir / 'official/.complete').exists())
+asked = next((line for line in w.log if line.startswith('pacman -Sp') and '--dbpath' in line), '')
+check('what fleet packages depend on is asked for too', ' one' in asked and ' vend' in asked, asked)
+(w.dir / 'closure-fails').write_text('')
+w.night()
+check('failing to collect them costs only the stick', w.run.returncode == 0 and w.file('one') == f('one', '1-1'),
+      w.run.stderr[-500:])
+check('and is not taken for success', not (w.dir / 'official/.complete').exists())
 w.done()
 
 # 9. The soname check cannot run.

@@ -1,0 +1,108 @@
+#!/bin/bash
+# Tests for fleet/write-stick, with a directory standing in for the stick.
+#
+# FLEET_STICK_FS tells it what the "filesystem" is, since a directory in /tmp is
+# not a freshly formatted ext4 partition. Everything else is real: rsync, git.
+#
+# Usage: tests/fleet-write-stick
+set -u
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$REPO/fleet/write-stick"
+PASS=0
+FAIL=0
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+export GATHERD_FLEET_DIR="$WORK/fleet" GIT_CONFIG_GLOBAL="$WORK/gitconfig"
+git config --global user.email t@t; git config --global user.name t
+
+ok()     { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+bad()    { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; tail -5 "$WORK/out"; }
+assert() { local d=$1; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
+refute() { local d=$1; shift; if "$@"; then bad "$d"; else ok "$d"; fi; }
+
+# What the builder has.
+mkdir -p "$GATHERD_FLEET_DIR"/{repo/x86_64,official,gnupg,src/group_vars/all,src/vault} "$WORK/upstream"
+D=$GATHERD_FLEET_DIR
+echo pkg1 > "$D/repo/x86_64/one-1-1-any.pkg.tar.zst"; echo sig > "$D/repo/x86_64/one-1-1-any.pkg.tar.zst.sig"
+echo old > "$D/repo/x86_64/one-0-1-any.pkg.tar.zst"
+cat > "$D/repo/x86_64/manifest.asc" <<'M'
+-----BEGIN PGP SIGNED MESSAGE-----
+{
+ "built_at": "2030-01-02T03:00:00Z",
+ "packages": [
+  {
+   "filename": "one-1-1-any.pkg.tar.zst"
+  }
+ ]
+}
+M
+echo off1 > "$D/official/bash-5-1-x86_64.pkg.tar.zst"
+echo SECRET > "$D/gnupg/private"; echo SECRET > "$D/src/vault/vault.yml"
+for r in dotfiles tablet; do
+    git init -q "$WORK/upstream/$r"
+    (cd "$WORK/upstream/$r" && echo hi > f && git add f && git commit -qm one)
+done
+echo crx > "$WORK/upstream/ext.crx"
+(cd "$D/src" && git init -q && git add -A && git commit -qm src)
+cat > "$WORK/extras" <<X
+git dotfiles file://$WORK/upstream/dotfiles
+git tablet file://$WORK/upstream/tablet
+file extensions/abc.crx file://$WORK/upstream/ext.crx
+X
+export FLEET_STICK_EXTRAS="$WORK/extras" FLEET_STICK_FS="ext4 rw 999999999"
+S="$WORK/stick"; mkdir "$S"
+write() { "$SCRIPT" "$S" > "$WORK/out" 2>&1; }
+
+assert "a stick is written" write
+assert "with the fleet packages the manifest names" cmp -s "$D/repo/x86_64/one-1-1-any.pkg.tar.zst" "$S/fleet/one-1-1-any.pkg.tar.zst"
+assert "and their signatures" test -s "$S/fleet/one-1-1-any.pkg.tar.zst.sig"
+refute "but not older ones" test -e "$S/fleet/one-0-1-any.pkg.tar.zst"
+assert "and the manifest" cmp -s "$D/repo/x86_64/manifest.asc" "$S/fleet/manifest.asc"
+assert "and the official packages" test -s "$S/official/bash-5-1-x86_64.pkg.tar.zst"
+assert "and git mirrors one can clone" git clone -q "$S/git/dotfiles.git" "$WORK/clone"
+assert "and downloaded files" grep -q crx "$S/files/extensions/abc.crx"
+assert "COMPLETE says which build this is" grep -q '^built_at 2030-01-02T03:00:00Z$' "$S/COMPLETE"
+assert "and which gatherd" grep -q "^gatherd $(git -C "$D/src" rev-parse HEAD)$" "$S/COMPLETE"
+refute "no secret is on it" grep -rq SECRET "$S"
+
+before=$(stat -c %Z "$S/official/bash-5-1-x86_64.pkg.tar.zst")
+sleep 1.1; echo off2 > "$D/official/zlib-1-1-x86_64.pkg.tar.zst"; mv "$D/official/bash-5-1-x86_64.pkg.tar.zst" "$WORK/bash"
+cp -p "$WORK/bash" "$D/official/bash-5-1-x86_64.pkg.tar.zst"; rm "$D/repo/x86_64/one-1-1-any.pkg.tar.zst"*
+echo pkg2 > "$D/repo/x86_64/one-2-1-any.pkg.tar.zst"; echo sig > "$D/repo/x86_64/one-2-1-any.pkg.tar.zst.sig"
+sed -i s/one-1-1/one-2-1/ "$D/repo/x86_64/manifest.asc"
+assert "it can be refreshed" write
+assert "which copies only what is new" test "$before" = "$(stat -c %Z "$S/official/bash-5-1-x86_64.pkg.tar.zst")"
+refute "and drops what is gone" test -e "$S/fleet/one-1-1-any.pkg.tar.zst"
+
+echo off3 > "$D/official/new-1-1-any.pkg.tar.zst"
+FLEET_STICK_STOP_BEFORE=git "$SCRIPT" "$S" > "$WORK/out" 2>&1
+refute "interrupted, it does not claim to be complete" test -e "$S/COMPLETE"
+assert "and the next run finishes it" write
+mv "$WORK/upstream/tablet" "$WORK/upstream/gone"
+assert "an upstream that is down leaves the copy from last time" write
+assert "which still clones" git clone -q "$S/git/tablet.git" "$WORK/clone2"
+rm -rf "$S/git/tablet.git"
+refute "but one that was never fetched fails the stick" write
+refute "without calling it complete" test -e "$S/COMPLETE"
+mv "$WORK/upstream/gone" "$WORK/upstream/tablet"; write
+
+for fs in "exfat rw 999999999" "ext4 ro 999999999" "ext4 rw 0"; do
+    cp -r "$S" "$WORK/was"
+    export FLEET_STICK_FS="$fs"
+    echo "$RANDOM" > "$D/official/more-1-1-any.pkg.tar.zst"
+    refute "a stick that is '$fs' is refused" write
+    assert "  and left as it was" diff -rq "$S" "$WORK/was"
+    rm -rf "$WORK/was"
+done
+export FLEET_STICK_FS="ext4 rw 999999999"
+mv "$D/official" "$D/none"
+refute "with nothing built yet, it says so" write
+mv "$D/none" "$D/official"
+FLEET_STICK_LABELS='' "$SCRIPT" > "$WORK/out" 2>&1
+assert "with no stick, it says how to make one" grep -q 'mkfs.ext4 -L GATHERD' "$WORK/out"
+FLEET_STICK_LABELS='/dev/a1 /dev/b1' "$SCRIPT" > "$WORK/out" 2>&1
+assert "with two, it asks which" grep -q 'more than one' "$WORK/out"
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

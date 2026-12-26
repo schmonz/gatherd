@@ -8,7 +8,8 @@
 # Everything lives in $GATHERD_FLEET_DIR, which fleet/install creates:
 #   src/       the gatherd checkout this script runs from
 #   images/    Arch's cloud image
-#   pkgcache/  official packages, so each night downloads only what changed
+#   official/  official packages a repave downloads, for fleet/write-stick
+#   pkgcache/  the rest of what the VM downloads, so each night fetches only news
 #   runs/      logs and consoles, one directory a run
 #   repo/      what is published
 #   gnupg/     the signing key, which never goes near the VM
@@ -40,6 +41,10 @@ push_published() { # only what the manifest names, not older versions
     vm_push "$RUN/outgoing/" builder:/fleet/repo/
 }
 
+push_official() { # unless the last build failed with it: see below
+    [ -e "$DIR/official/.suspect" ] || vm_push "$DIR/official/" builder:/fleet/official/
+}
+
 tidy() { # keep logs and consoles, drop the rest, for every run there has been
     local run part
     for run in "$DIR/runs"/*/; do
@@ -68,7 +73,7 @@ main() {
     # Here and not only at the end: a run that was killed, or lost power, left
     # its disk image behind, and enough of those would leave no room to start.
     tidy
-    mkdir -p "$DIR/pkgcache"
+    mkdir -p "$DIR/pkgcache" "$DIR/official"
     free=$(df --output=avail -B1G "$DIR" | tail -n 1)
     [ "$free" -ge "${FLEET_MIN_FREE_GB:-40}" ] ||
         die "only $((free))G free under $DIR; not starting"
@@ -85,10 +90,12 @@ main() {
         die "the VM did not start"
     fi
 
-    guest="/fleet/src/fleet/guest-build --src /fleet/src --repo /fleet/repo"
-    if ! vm_ssh root install -d -o builder /fleet /fleet/src /fleet/repo ||
+    guest="/fleet/src/fleet/guest-build --src /fleet/src --repo /fleet/repo --official /fleet/official"
+    if ! vm_ssh root install -d -o builder /fleet /fleet/src /fleet/repo /fleet/official ||
         ! vm_update ||
         ! vm_push "$DIR/pkgcache/" root:/var/cache/pacman/pkg/ ||
+        ! push_official ||
+        ! vm_ssh root "sed -i 's|^#CacheDir.*|CacheDir = /var/cache/pacman/pkg/\nCacheDir = /fleet/official/|' /etc/pacman.conf" ||
         ! vm_push "$SRC/" builder:/fleet/src/; then
         die "cannot prepare the VM"
     fi
@@ -109,6 +116,7 @@ main() {
         # pacman will not get past a damaged file in its cache, and this cache
         # goes back in every night, so do not let one outlive the failure.
         rm -rf "$DIR/pkgcache"
+        touch "$DIR/official/.suspect"
         tidy
         die "the build in the VM did not finish; see $RUN/logs"
     fi
@@ -116,10 +124,18 @@ main() {
     # A cache is only worth keeping if it goes out of date gracefully, so drop
     # what is no longer installed, and the fleet's own packages.
     # shellcheck disable=SC2016 # expands in the VM
-    if vm_ssh root 'cd /var/cache/pacman/pkg && rm -rf download-* && for f in /fleet/repo/*.zst; do rm -f "${f##*/}"; done; pacman -Sc --noconfirm >/dev/null' &&
+    if vm_ssh root 'cd /var/cache/pacman/pkg && rm -rf download-* && for f in /fleet/repo/*.zst /fleet/official/*.zst; do rm -f "${f##*/}"; done; pacman -Sc --noconfirm >/dev/null' &&
         rm -rf "$DIR/pkgcache.new" &&
         vm_pull root:/var/cache/pacman/pkg/ "$DIR/pkgcache.new/"; then
         rm -rf "$DIR/pkgcache" && mv "$DIR/pkgcache.new" "$DIR/pkgcache"
+    fi
+    # Whole or not at all: a stick with half the packages is worth little.
+    if rm -rf "$DIR/official.new" && vm_pull builder:/fleet/official/ "$DIR/official.new/" &&
+        [ -e "$DIR/official.new/.complete" ]; then
+        rm -rf "$DIR/official" && mv "$DIR/official.new" "$DIR/official"
+    else
+        say "could not collect the official packages for the stick; keeping the last set"
+        rm -rf "$DIR/official.new"
     fi
     vm_stop
 

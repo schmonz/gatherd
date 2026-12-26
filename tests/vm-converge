@@ -90,27 +90,47 @@ restart() {
 
 received() { in_vm 'cat /sys/class/net/e*/statistics/rx_bytes' | awk '{s += $1} END {print s}'; }
 
-play() { # run a playbook as a unit, so systemd accounts for it; log in $RUN
-    local name=$1 log rx rc
-    log="/root/$name.$(date +%s).log"
-    rx=$(received)
-    in_vm "systemd-run -q --wait --unit=$name --collect \
-        -p WorkingDirectory=/usr/local/lib/gatherd -p MemoryAccounting=yes \
-        --setenv=HOME=/root --setenv=LANG=C.UTF-8 \
-        -p StandardOutput=file:$log -p StandardError=file:$log.err \
-        ansible-playbook -e sway_guard_override=true $name.yml"
-    rc=$?
-    vm_pull "root:$log" "$RUN/$name.log" || die "cannot fetch the log of $name"
-    printf '     %s: exit %s, %s MB received; %s\n' "$name" "$rc" \
-        "$((($(received) - rx) / 1000000))" \
-        "$(in_vm "journalctl -u $name -o cat --no-pager | grep Consumed | tail -1")"
-    [ "$rc" -eq 0 ] || grep -E '^fatal:|did not converge' "$RUN/$name.log" | cut -c1-400 | tail -5
+report() { # one line on what a run cost, and why it failed if it did
+    local name=$1 rc=$2 now
+    now=$(received)
+    printf '     %s: exit %s, %s MB received; %s\n' "$name" "$rc" "$(((now - RX) / 1000000))" "$3"
+    RX=$now
+    [ "$rc" -eq 0 ] || grep -E '^fatal:|did not converge' "$RUN/$name.log" | cut -c1-500 | tail -5
     return "$rc"
 }
 
+core() { # CORE, as gatherd.service runs it, but whatever is on the screen
+    local log rc
+    log="/root/core.$(date +%s).log"
+    RX=$(received)
+    in_vm "systemd-run -q --wait --unit=site-core --collect \
+        -p WorkingDirectory=/usr/local/lib/gatherd -p MemoryAccounting=yes \
+        --setenv=HOME=/root --setenv=LANG=C.UTF-8 \
+        -p StandardOutput=file:$log -p StandardError=file:$log.err \
+        ansible-playbook -e sway_guard_override=true site-core.yml"
+    rc=$?
+    vm_pull "root:$log" "$RUN/core.log" || die "cannot fetch CORE's log"
+    report core "$rc" "$(in_vm "journalctl -u site-core -o cat --no-pager | grep Consumed | tail -1")"
+}
+
+rest() { # REST, through its own service, which CORE has started by now
+    in_vm 'systemctl start gatherd-async.service'
+    until in_vm '[ "$(systemctl show -p ActiveState --value gatherd-async)" != active ]'; do sleep 10; done
+    rest_result
+}
+
+rest_result() {
+    local rc
+    rc=$(in_vm systemctl show -p ExecMainStatus --value gatherd-async)
+    in_vm 'journalctl -o cat --no-pager _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value gatherd-async)"' > "$RUN/rest.log"
+    report rest "$rc" "$(in_vm "journalctl -u gatherd-async -o cat --no-pager | grep Consumed | tail -1")"
+}
+
+rest_again() { in_vm rm -f /etc/gatherd/async-complete; rest; }
+
 unchanged() { # the recap of the last run of a playbook shows nothing done
     grep -qE '^localhost +:.*changed=0[[:space:]].*failed=0[[:space:]]' "$RUN/$1.log" ||
-        { grep -B1 -A0 -E '^changed:' "$RUN/$1.log" | grep TASK; return 1; }
+        { grep -B3 -E '^changed:' "$RUN/$1.log" | grep ^TASK; return 1; }
 }
 
 healthy() { in_vm sh /usr/local/lib/gatherd/tests/lib/converge-assertions.sh; }
@@ -134,27 +154,27 @@ online() { in_vm nft delete table inet vmtest; }
 
 scenario_baseline() { # everything reachable, twice
     boot baseline
-    assert "CORE converges" play site-core
-    assert "REST converges" play site-async
+    assert "CORE converges" core
+    assert "REST converges" rest
     assert "the machine is healthy" healthy
-    assert "CORE again" play site-core
-    assert "changes nothing" unchanged site-core
-    assert "REST again" play site-async
-    assert "changes nothing" unchanged site-async
+    assert "CORE again" core
+    assert "changes nothing" unchanged core
+    assert "REST again" rest_again
+    assert "changes nothing" unchanged rest
 }
 
 scenario_core_offline() { # CORE alone, with no network at all
     boot core-offline
     offline
     refute "the VM is offline" in_vm curl -s --max-time 5 -o /dev/null https://archlinux.org
-    assert "CORE converges" play site-core
+    assert "CORE converges" core
     assert "the fleet repo is registered, and trusts only signed packages" in_vm \
         '[ "$(pacman-conf --repo gatherd-fleet | tr "\n" " ")" = "Server = file:///var/cache/gatherd-fleet SigLevel = PackageRequired SigLevel = PackageTrustedOnly SigLevel = DatabaseOptional SigLevel = DatabaseTrustedOnly Usage = All " ] || { pacman-conf --repo gatherd-fleet; false; }'
     assert "its key is trusted" in_vm \
         'gpg --homedir /etc/pacman.d/gnupg --batch --list-sigs --with-colons gatherd | grep -q :10l:'
     assert "pacman still works" in_vm 'pacman -Sp --print-format %n bash >/dev/null'
-    assert "CORE again" play site-core
-    assert "changes nothing" unchanged site-core
+    assert "CORE again" core
+    assert "changes nothing" unchanged core
 }
 
 # ---------------------------------------------------------------------------

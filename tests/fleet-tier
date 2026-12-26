@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Tests for when the fleet tier counts as finished: the role's own tasks, run by
+Ansible with stubbed results from the scripts before them.
+
+Usage: tests/fleet-tier
+"""
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+passed = failed = 0
+work = tempfile.TemporaryDirectory()
+at = Path(work.name)
+tasks = yaml.safe_load((REPO / 'roles/fleet/tasks/main.yml').read_text())
+installing = next(i for i, task in enumerate(tasks) if task['name'] == 'Install fleet packages')
+decide = [task for task in tasks[installing + 1:] if 'ansible.builtin.set_fact' in task]
+
+
+def check(what, ok, detail=''):
+    global passed, failed
+    passed, failed = passed + bool(ok), failed + (not ok)
+    print('ok  ' if ok else 'FAIL', what, '' if ok else str(detail)[-900:])
+
+
+def tier(offered, present='', missing='', broken=''):
+    """What is recorded as absent, and as failed, for a machine that wants a, b and c."""
+    report = {'installed': [], 'present': present.split(), 'missing': missing.split(), 'failed': broken.split()}
+    (at / 'play.yml').write_text(yaml.safe_dump([{
+        'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
+        'vars': {'fleet_wanted': ['a', 'b', 'c'], '_fleet_offered': {'stdout_lines': offered.split()},
+                 '_fleet_install': {'stdout': json.dumps(report)}},
+        'tasks': decide + [{'ansible.builtin.copy': {'dest': str(at / 'got'), 'content':
+                            '{{ {"absent": fleet_absent, "failed": gatherd_failed_tiers | default([])} | to_json }}'}}]}]))
+    done = subprocess.run(['ansible-playbook', '-i', 'localhost,', str(at / 'play.yml')], capture_output=True, text=True)
+    if done.returncode:
+        return [], done.stdout + done.stderr
+    got = json.loads((at / 'got').read_text())
+    return got['absent'], ' '.join(got['failed'])
+
+
+got = tier('a b c', present='a b c')
+check('everything here and on offer is finished', got == ([], ''), got)
+got = tier('a c', present='a c', missing='b')
+check('a package that is not here is not finished', got[0] == ['b'] and 'not here yet: b)' in got[1], got)
+got = tier('a', present='a b c')
+check('nor is one that is here, but of which the fleet copy never came', 'updates yet: b, c)' in got[1], got)
+check('though it is here, and gets configured', got[0] == [], got)
+got = tier('a', present='a b', missing='c')
+check('each is named once, for what it is', got[0] == ['c'] and got[1] == 'fleet packages (not here yet: c; installed, but without updates yet: b)', got)
+print(f'\n{passed} passed, {failed} failed')
+sys.exit(failed != 0)

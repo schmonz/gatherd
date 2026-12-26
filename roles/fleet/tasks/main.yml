@@ -90,12 +90,19 @@
     content: "{{ (fleet_absent | join('\n') ~ '\n') if fleet_absent else '' }}"
     mode: '0644'
 
-- name: Record the fleet packages that are not here
+# An installed package whose download failed counts too. It would get no upgrades,
+# and on a machine from before the fleet it keeps the old repository, which hides
+# everybody else's. Nothing would try again until gatherd itself next changed.
+- name: Record the fleet packages that did not come
   ansible.builtin.set_fact:
     gatherd_failed_tiers: >-
       {{ gatherd_failed_tiers | default([])
-         + ['fleet packages (not here yet: ' ~ fleet_absent | join(', ') ~ ')'] }}
-  when: fleet_absent | length > 0
+         + ['fleet packages (' ~ (_not_here + _not_fetched) | join('; ') ~ ')'] }}
+  vars:
+    _unfetched: "{{ fleet_wanted | difference(_fleet_offered.stdout_lines) | difference(fleet_absent) | sort }}"
+    _not_here: "{{ ['not here yet: ' ~ fleet_absent | join(', ')] if fleet_absent else [] }}"
+    _not_fetched: "{{ ['installed, but without updates yet: ' ~ _unfetched | join(', ')] if _unfetched else [] }}"
+  when: (_not_here + _not_fetched) | length > 0
 
 # Having them installed is not enough: until the fleet has been reached, the old
 # repository is the only place they could be reinstalled from.

@@ -26,6 +26,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -341,8 +342,12 @@ class Fleet:
         whole = target / '.complete'
         whole.unlink(missing_ok=True)
         log = self.repo / 'official.log'
-        empty = self.work / 'empty-db'
-        config = self.work / 'closure.conf'
+        # Not under the home directory: pacman downloads as a user of its own, who
+        # cannot get in there.
+        scratch = Path(tempfile.mkdtemp(prefix='gatherd-closure.', dir='/var/tmp'))
+        scratch.chmod(0o755)
+        empty = scratch / 'empty-db'
+        config = scratch / 'closure.conf'
         base = [line for line in (self.src / 'tests/base-manifest.txt').read_text().split('\n')
                 if line and not line.startswith('#')]
         names = [*base, *official]

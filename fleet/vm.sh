@@ -21,6 +21,7 @@
 
 VM_PID=
 VM_PORT=
+VM_EXTRA=()          # more QEMU arguments, for callers that want a disk
 VM_RUN=
 _vm_status=
 
@@ -157,7 +158,7 @@ vm_start() {
             -drive "file=$VM_RUN/disk.qcow2,if=virtio" \
             -drive "file=$VM_RUN/seed.iso,media=cdrom" \
             -nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$VM_PORT-:22" \
-            -display none -serial "file:$VM_RUN/console.$attempt.log" \
+            "${VM_EXTRA[@]}" -display none -serial "file:$VM_RUN/console.$attempt.log" \
             </dev/null >"$VM_RUN/qemu.$attempt.log" 2>&1 &
         VM_PID=$!
         if _vm_answers; then

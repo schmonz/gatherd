@@ -24,6 +24,8 @@ BASE_MAX_AGE=14
 . "$REPO/fleet/vm.sh"
 
 FAILED=0
+RX=0
+RECEIVED=0
 ok()     { printf 'ok   %s\n' "$1"; }
 bad()    { FAILED=$((FAILED + 1)); printf 'FAIL %s\n' "$1"; }
 assert() { local d=$1; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
@@ -65,6 +67,7 @@ build_base() {
 boot() { # a machine as postinstall leaves it, with this commit deployed
     RUN=$(mktemp -d "$DIR/runs/converge-$1-XXXX")
     cp "$BASE.key" "$RUN/key"; cp "$BASE.key.pub" "$RUN/key.pub"
+    VM_EXTRA+=(-monitor "unix:$RUN/monitor,server,nowait")
     VM_DISK=80G vm_start "$BASE" "$RUN" || die "the VM did not start"
     # What postinstall's own -Syu does. Then a reboot, or the running kernel's
     # modules are gone from the disk.
@@ -95,7 +98,8 @@ received() { in_vm 'cat /sys/class/net/e*/statistics/rx_bytes' | awk '{s += $1} 
 report() { # one line on what a run cost, and why it failed if it did
     local name=$1 rc=$2 now
     now=$(received)
-    printf '     %s: exit %s, %s MB received; %s\n' "$name" "$rc" "$(((now - RX) / 1000000))" "$3"
+    RECEIVED=$(((now - RX) / 1000000))
+    printf '     %s: exit %s, %s MB received; %s\n' "$name" "$rc" "$RECEIVED" "$3"
     RX=$now
     [ "$rc" -eq 0 ] || grep -E '^fatal:|did not converge' "$RUN/$name.log" | cut -c1-500 | tail -5
     return "$rc"
@@ -169,7 +173,7 @@ online() { in_vm nft delete table inet vmtest; }
 
 background() { # run a server in the background; print the port it chose
     local out="$RUN/server.$RANDOM"
-    "$@" > "$out" 2>/dev/null &
+    "$@" > "$out" 2> "$out.err" &
     echo $! >> "$RUN/servers"
     for _ in $(seq 50); do [ -s "$out" ] && break; sleep 0.1; done
     sed -n 's/.*:\([0-9][0-9]*\)$/\1/p' "$out" | head -1
@@ -288,6 +292,99 @@ scenario_recover() { # no fleet at first; then somebody signs in to Tailscale
     assert "nothing is noted as missing" in_vm '[ ! -s /etc/gatherd/fleet-absent ]'
 }
 
+scenario_stick() { # a finished USB stick, and a fleet server as well
+    with_stick stick
+    assert "CORE converges" core
+    assert "REST converges" rest
+    assert "having used the stick" grep -q 'gatherd-stick: using the one from' "$RUN/rest.log"
+    assert "every fleet package is here" fleet_complete
+    assert "from the stick" test "$(asked_for '[^ ]*\.zst ')" = 0
+    assert "with little downloaded ($RECEIVED MB)" test "$RECEIVED" -lt 200
+    assert "the dotfiles still know where they come from" in_vm \
+        'git -C /home/tester/.local/dotfiles -c safe.directory="*" config remote.origin.url | grep -qx https://github.com/schmonz/dotfiles.git'
+    refute "the stick is let go" in_vm 'mountpoint /run/gatherd/stick || grep . /etc/pacman.d/gatherd-cachedir.conf'
+    assert "the machine is healthy" healthy
+    assert "REST again" rest_again
+    assert "changes nothing" unchanged rest
+}
+
+scenario_stick_pulled() { # somebody pulls it out half way
+    with_stick stick-pulled
+    assert "CORE converges" core
+    assert "REST is installing the fleet packages" within 1200 'ls /var/cache/gatherd-fleet/*.part /var/cache/gatherd-fleet/*.zst'
+    echo 'device_del stickdev' | monitor
+    assert "the stick is gone" within 60 '! ls /dev/disk/by-label/GATHERD'
+    assert "REST converges" rest
+    assert "every fleet package is here" fleet_complete
+    assert "the machine is healthy" healthy
+    assert "pacman can upgrade everything" in_vm 'pacman -Syu --noconfirm >/dev/null'
+}
+
+scenario_straw() { # 5 Mbit/s, with the stick
+    with_stick straw
+    assert "CORE converges" core
+    in_vm 'tc qdisc add dev $(ls /sys/class/net | grep ^e | head -1) handle ffff: ingress &&
+        tc filter add dev $(ls /sys/class/net | grep ^e | head -1) parent ffff: protocol ip u32 match u32 0 0 police rate 5mbit burst 200k drop flowid :1' ||
+        die "cannot slow the network down"
+    SECONDS=0
+    assert "REST converges" rest
+    assert "in under half an hour ($((SECONDS / 60)) minutes)" test "$SECONDS" -lt 1800
+    assert "every fleet package is here" fleet_complete
+}
+
+scenario_postinstall() { # the installer's hook, with a stick and then without
+    with_stick postinstall
+    for stick in with without; do
+        if [ "$stick" = without ]; then
+            echo 'device_del stickdev' | monitor
+            within 60 '! ls /dev/disk/by-label/GATHERD' || die "the stick will not go"
+        fi
+        in_vm 'cp /usr/local/lib/gatherd/postinstall /root/; rm -rf /usr/local/lib/gatherd
+            pacman -Rdd --noconfirm firefox libreoffice-fresh >/dev/null 2>&1; rm -rf /var/cache/pacman/pkg/firefox*
+            cp /etc/pacman.conf /root/pacman.conf' >/dev/null
+        RX=$(received)
+        in_vm 'bash /root/postinstall > /root/postinstall.log 2>&1'
+        report postinstall "$?" "" > "$RUN/line"; status=$?
+        cat "$RUN/line"
+        assert "$stick a stick, postinstall succeeds" test "$status" = 0
+        if [ "$stick" = with ]; then
+            assert "having used it" in_vm 'grep -q "using the USB stick" /root/postinstall.log'
+            assert "for Firefox too ($RECEIVED MB received)" in_vm '! ls /var/cache/pacman/pkg/firefox*'
+        fi
+        assert "gatherd is there, and knows where it comes from" in_vm \
+            'git -C /usr/local/lib/gatherd config remote.origin.url | grep -qx https://github.com/schmonz/gatherd.git'
+        assert "so is Firefox" in_vm 'pacman -Q firefox'
+        assert "pacman.conf is as it was" in_vm 'cmp /etc/pacman.conf /root/pacman.conf'
+        refute "nothing is left mounted" in_vm 'mountpoint /run/gatherd-stick'
+    done
+}
+
+monitor() { # QEMU monitor commands on stdin
+    python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(sys.stdin.buffer.read()); time.sleep(1)' "$RUN/monitor"
+}
+
+with_stick() { # boot with a stick made from what the builder last collected
+    local image="$DIR/images/stick.img" files="$DIR/stick-files"
+    # Not with the machine's own idea of what is newest: from this repo, which a
+    # trial may not have published.
+    if [ ! -f "$image" ] || [ "$DIR/repo/x86_64/manifest.asc" -nt "$image" ]; then
+        mkdir -p "$files"
+        FLEET_STICK_FS="ext4 rw 99999999" "$REPO/fleet/write-stick" "$files" >&2 || die "cannot fill a stick"
+        rm -f "$image"
+        mkfs.ext4 -q -L GATHERD -d "$files" "$image" "$(($(du -sm "$files" | cut -f1) * 11 / 10 + 300))M" || die "cannot make a stick"
+    fi
+    VM_EXTRA=(-drive "if=none,id=stick,format=raw,readonly=on,file=$image" -device virtio-blk-pci,drive=stick,id=stickdev)
+    boot "$1"
+    VM_EXTRA=()
+    no_builds
+    fleet_at "$(serve_fleet)"
+}
+
+asked_for() { # how many GETs matching this the fleet server had
+    cat "$RUN"/server.*.err 2>/dev/null | grep -c "GET /$1" || true
+}
+
 scenario_migrate() { # a machine that used to build its own packages
     boot migrate
     # The last commit before delivery, with short lists: what matters is having
@@ -370,6 +467,7 @@ for name in "$@"; do
     "scenario_$name"
     vm_stop
     stop_servers
+    VM_EXTRA=()
     rm -f "$RUN/disk.qcow2"
     if [ "$FAILED" -eq "$before" ]; then rm -r "$RUN"; else echo "logs kept in $RUN"; fi
 done

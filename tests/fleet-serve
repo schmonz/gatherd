@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Tests for fleet/serve: what it hands out, and to whom.
+
+Usage: tests/fleet-serve
+"""
+import http.client
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent.parent / 'fleet/serve'
+passed = failed = 0
+
+
+def check(what, ok, detail=''):
+    global passed, failed
+    if ok:
+        passed += 1
+        print('ok  ', what)
+    else:
+        failed += 1
+        print('FAIL', what, detail)
+
+
+work = tempfile.TemporaryDirectory()
+root = Path(work.name) / 'repo'
+(root / 'sub').mkdir(parents=True)
+PACKAGE = 'waterfox-bin-1:6.7.10-1-x86_64.pkg.tar.zst'
+body = os.urandom(3_000_000)
+(root / PACKAGE).write_bytes(body)
+(root / f'{PACKAGE}.sig').write_bytes(b'sig')
+(root / 'manifest.asc').write_text('manifest')
+(root / 'results.json').write_text('private')
+(root / 'sub/x-1-1-any.pkg.tar.zst').write_text('nested')
+(Path(work.name) / 'secret').write_text('secret')
+(root / 'evil-1-1-any.pkg.tar.zst').symlink_to(Path(work.name) / 'secret')
+
+server = subprocess.Popen([str(SCRIPT), '--port', '0', '--bind', '127.0.0.1', str(root)],
+                          stdout=subprocess.PIPE, text=True)
+port = int(re.search(r':(\d+)', server.stdout.readline()).group(1))
+
+
+def ask(path, method='GET'):
+    link = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    link.request(method, path)
+    answer = link.getresponse()
+    return answer.status, answer.read(), answer.headers
+
+
+status, got, headers = ask('/' + PACKAGE)
+check('a package arrives intact', status == 200 and got == body)
+check('with its length', headers['Content-Length'] == str(len(body)))
+check('also when its colon is escaped', ask('/' + PACKAGE.replace(':', '%3A'))[1] == body)
+check('and its signature', ask(f'/{PACKAGE}.sig')[:2] == (200, b'sig'))
+check('and the manifest', ask('/manifest.asc')[:2] == (200, b'manifest'))
+status, got, headers = ask('/' + PACKAGE, 'HEAD')
+check('HEAD gives the length and no body',
+      (status, got, headers['Content-Length']) == (200, b'', str(len(body))))
+for path in ('/', '/results.json', '/sub/x-1-1-any.pkg.tar.zst', '/sub', '/../secret',
+             '/%2e%2e/secret', '/..%2fsecret', '/evil-1-1-any.pkg.tar.zst',
+             '/none-1-1-any.pkg.tar.zst', '/manifest.asc/', '//manifest.asc%00'):
+    status, got, _ = ask(path)
+    check(f'{path} is not there', status == 404 and b'secret' not in got and b'private' not in got, status)
+check('POST is refused', ask('/manifest.asc', 'POST')[0] in (405, 501))
+
+rude = socket.create_connection(('127.0.0.1', port))
+rude.sendall(f'GET /{PACKAGE} HTTP/1.0\r\n\r\n'.encode())
+rude.recv(100)
+rude.close()
+idle = socket.create_connection(('127.0.0.1', port))
+time.sleep(0.3)
+check('a client that hangs up or says nothing stops nobody else', ask('/manifest.asc')[0] == 200)
+idle.close()
+server.terminate()
+server.wait()
+
+loader = SourceFileLoader('fleet_serve', str(SCRIPT))
+serve = module_from_spec(spec_from_loader('fleet_serve', loader))
+loader.exec_module(serve)
+for address in ('127.0.0.1', '::1', '192.168.1.5', '10.0.0.9', '172.16.4.4', '100.68.125.6',
+                '::ffff:192.168.1.5', 'fe80::1', 'fe80::1%enp4s0', 'fd7a:115c:a1e0::1'):
+    check(f'{address} may ask', serve.is_local(address))
+for address in ('8.8.8.8', '2600:4040::1', '100.128.0.1', '172.32.0.1', '::ffff:8.8.8.8', '', 'x'):
+    check(f'{address or "no address"} may not', not serve.is_local(address))
+
+print(f'\n{passed} passed, {failed} failed')
+sys.exit(failed != 0)

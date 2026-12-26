@@ -32,12 +32,14 @@ fi
 gpg --homedir "$DIR/gnupg" --batch --yes --armor \
     --output "$DIR/gatherd-fleet.asc" --export "$KEY_NAME"
 
-systemctl --user link "$DIR/src/fleet/gatherd-fleet.service" "$DIR/src/fleet/gatherd-fleet.timer"
-systemctl --user enable --now gatherd-fleet.timer
+systemctl --user link "$DIR/src/fleet/gatherd-fleet.service" \
+    "$DIR/src/fleet/gatherd-fleet.timer" "$DIR/src/fleet/gatherd-fleet-serve.service"
+systemctl --user daemon-reload
+systemctl --user enable --now gatherd-fleet.timer gatherd-fleet-serve.service
 
 cat <<DONE
 
-The builder runs at 03:00. To run it now:
+The repository is served on port 8737. The builder runs at 03:00. To run it now:
   systemctl --user start --no-block gatherd-fleet.service
   journalctl --user -fu gatherd-fleet.service
 

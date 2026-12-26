@@ -1,0 +1,14 @@
+[Unit]
+Description=Serve gatherd's packages to the home network and the tailnet
+Documentation=https://github.com/schmonz/gatherd
+
+[Service]
+ExecStart=%h/.local/share/gatherd-fleet/src/fleet/serve %h/.local/share/gatherd-fleet/repo/x86_64
+Restart=on-failure
+RestartSec=10
+ProtectSystem=strict
+ProtectHome=read-only
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

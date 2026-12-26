@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Serve the fleet repository, read-only, to this house and this tailnet.
+
+The repository holds proprietary packages that may not be redistributed, and
+this machine has public IPv6 addresses, so who is asking is checked here and not
+left to a router. Only the three kinds of file a gatherd machine needs exist as
+far as a client can tell.
+
+Plain HTTP: every file is signed, and the machines check before they use one.
+
+Usage: serve [--port 8737] [--bind ADDRESS] <directory>
+"""
+import argparse
+import http.server
+import ipaddress
+import os
+import re
+import shutil
+import socket
+import sys
+import urllib.parse
+from pathlib import Path
+
+SERVED = re.compile(r'manifest\.asc|[a-zA-Z0-9@_+][a-zA-Z0-9@._+:~-]*\.pkg\.tar\.zst(\.sig)?')
+LOCAL = [ipaddress.ip_network(net) for net in (
+    '127.0.0.0/8', '::1/128', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16',
+    '100.64.0.0/10',                    # Tailscale
+    '169.254.0.0/16', 'fe80::/10', 'fc00::/7')]
+
+
+def is_local(address):
+    try:
+        ip = ipaddress.ip_address(address.partition('%')[0])
+    except ValueError:
+        return False
+    ip = getattr(ip, 'ipv4_mapped', None) or ip
+    return any(ip.version == net.version and ip in net for net in LOCAL)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 60                        # a silent client does not hold a thread
+
+    def do_GET(self):
+        self.answer(body=True)
+
+    def do_HEAD(self):
+        self.answer(body=False)
+
+    def answer(self, body):
+        if not is_local(self.client_address[0]):
+            self.send_error(403)
+            return
+        name = urllib.parse.unquote(self.path.removeprefix('/'))
+        if not SERVED.fullmatch(name):
+            self.send_error(404)
+            return
+        try:
+            handle = os.open(self.server.directory / name, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            self.send_error(404)
+            return
+        with open(handle, 'rb') as file:
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(os.fstat(file.fileno()).st_size))
+            self.end_headers()
+            if body:
+                try:
+                    shutil.copyfileobj(file, self.wfile, 1 << 20)
+                except OSError:
+                    self.close_connection = True
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self):
+        if self.address_family == socket.AF_INET6:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--port', type=int, default=8737)
+    parser.add_argument('--bind', default='::')
+    parser.add_argument('directory', type=Path)
+    args = parser.parse_args()
+    Server.address_family = socket.AF_INET6 if ':' in args.bind else socket.AF_INET
+    server = Server((args.bind, args.port), Handler)
+    server.directory = args.directory.resolve(strict=True)
+    print(f'serving {server.directory} on port :{server.server_address[1]}', flush=True)
+    server.serve_forever()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

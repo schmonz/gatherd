@@ -12,11 +12,19 @@
   register: _web_app_extensions_stat
 
 - name: Create web app desktop entries
-  ansible.builtin.template:
-    src: web-app.desktop.j2
-    dest: "{{ target_home }}/.local/share/applications/WebApp-{{ item.codename }}.desktop"
-    mode: '0644'
-  loop: "{{ web_apps }}"
+  ansible.builtin.command: "{{ setup_dir }}/scripts/gatherd-write-files"
+  args:
+    stdin: >-
+      {%- set out = [] -%}
+      {%- for app in web_apps -%}
+      {{- out.append({'path': target_home ~ '/.local/share/applications/WebApp-' ~ app.codename ~ '.desktop',
+                      'content': lookup('ansible.builtin.template', 'web-app.desktop.j2',
+                                        template_vars={'item': app, 'installed_web_app_extensions': installed_web_app_extensions}),
+                      'mode': '0644'}) or '' -}}
+      {%- endfor -%}
+      {{ out | to_json }}
+  register: _web_app_entries
+  changed_when: _web_app_entries.stdout != ''
   vars:
     installed_web_app_extensions: >-
       {{ _web_app_extensions_stat.results

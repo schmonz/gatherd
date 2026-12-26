@@ -1,26 +1,34 @@
 ---
+# One process for all of them, not one an item: see scripts/gatherd-write-files.
 - name: Create required config directories
-  ansible.builtin.file:
-    path: "{{ target_home }}/{{ item }}"
-    state: directory
-    mode: '0755'
-  loop:
-    - .local/bin
-    - .config/arch-update
-    - .config/netsurf
-    - .config/systemd/user/timers.target.wants
-    - .config/gtklock
-    - .config/sway/config.d
-    - .config/sway/scripts
-    - .local/share/applications/kde4
-    - .config/net.imput.helium/Default
-    - .config/chromium/Default
-    - .config/vesktop
-    - .local/share/org.localsend.localsend_app
-    - .cache/captive-browser/Default
-    - .config/xdg-desktop-portal
-    - .config/wayvnc
-    - .config/gatherd
+  ansible.builtin.command: "{{ setup_dir }}/scripts/gatherd-write-files"
+  args:
+    stdin: >-
+      {%- set out = [] -%}
+      {%- for dir in user_directories + ['.local/share/ice/icons', '.local/share/ice/profiles'] -%}
+      {{- out.append({'path': target_home ~ '/' ~ dir, 'mode': '0755'}) or '' -}}
+      {%- endfor -%}
+      {{ out | to_json }}
+  register: _user_directories
+  changed_when: _user_directories.stdout != ''
+  vars:
+    user_directories:
+      - .local/bin
+      - .config/arch-update
+      - .config/netsurf
+      - .config/systemd/user/timers.target.wants
+      - .config/gtklock
+      - .config/sway/config.d
+      - .config/sway/scripts
+      - .local/share/applications/kde4
+      - .config/net.imput.helium/Default
+      - .config/chromium/Default
+      - .config/vesktop
+      - .local/share/org.localsend.localsend_app
+      - .cache/captive-browser/Default
+      - .config/xdg-desktop-portal
+      - .config/wayvnc
+      - .config/gatherd
 
 - name: Enable system dark mode
   # Without this, the default ('default') leaves GTK, Flutter, and other apps guessing.
@@ -764,29 +772,18 @@
     mode: '0644'
     force: false
 
-- name: Create web app icon and profile directories
-  ansible.builtin.file:
-    path: "{{ target_home }}/.local/share/ice/{{ item }}"
-    state: directory
-    mode: '0755'
-  loop:
-    - icons
-    - profiles
-
-- name: Create web app Chromium profile directory
-  ansible.builtin.file:
-    path: "{{ target_home }}/.local/share/ice/profiles/{{ item.profile | default(item.codename) }}/Default"
-    state: directory
-    mode: '0755'
-  loop: "{{ web_apps }}"
-
-- name: Pre-seed web app Chromium profile
-  ansible.builtin.copy:
-    dest: "{{ target_home }}/.local/share/ice/profiles/{{ item.profile | default(item.codename) }}/Default/Preferences"
-    content: '{}'
-    mode: '0600'
-    force: false
-  loop: "{{ web_apps }}"
+- name: Pre-seed web app Chromium profiles
+  ansible.builtin.command: "{{ setup_dir }}/scripts/gatherd-write-files"
+  args:
+    stdin: >-
+      {%- set out = [] -%}
+      {%- for app in web_apps -%}
+      {{- out.append({'path': target_home ~ '/.local/share/ice/profiles/' ~ (app.profile | default(app.codename)) ~ '/Default/Preferences',
+                      'content': '{}', 'mode': '0600', 'once': true}) or '' -}}
+      {%- endfor -%}
+      {{ out | to_json }}
+  register: _web_app_profiles
+  changed_when: _web_app_profiles.stdout != ''
 
 - name: Set up Waterfox web app profiles
   ansible.builtin.import_tasks: waterfox_web_apps.yml

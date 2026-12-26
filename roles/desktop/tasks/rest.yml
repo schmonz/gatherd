@@ -73,40 +73,23 @@
   when: "'arch-update' not in fleet_absent"
 
 - name: Download and convert web app icons
-  # gatherd-fetch-webapp-icon resolves the best source per app: official 512px
-  # App Store artwork via the iTunes Lookup API (item.app_store_id), else a pinned
-  # item.icon_url, else DuckDuckGo's favicon (one URL pattern, sidesteps per-site
-  # bot blocking). A single failure must not abort site.yml — that would skip the
-  # gatherd-prompt-* installs and autostart entries later in this role — so
-  # failed_when is false; the next task reports stragglers, the creates guard
-  # refetches them next run, and fuzzel shows a generic glyph meanwhile.
   ansible.builtin.command:
-    argv:
-      - "{{ setup_dir }}/scripts/gatherd-fetch-webapp-icon"
-      - "{{ target_home }}/.local/share/ice/icons/{{ item.codename }}.png"
-      - "{{ item.app_store_id | default('') }}"
-      - "{{ item.icon_url | default('') }}"
-      - "https://icons.duckduckgo.com/ip3/{{ item.url | urlsplit('hostname') }}.ico"
-    creates: "{{ target_home }}/.local/share/ice/icons/{{ item.codename }}.png"
-  loop: "{{ web_apps }}"
-  register: _favicon_dl
-  # rc alone is not enough: a command skipped by `creates:` also returns rc 0,
-  # so `rc == 0` reported changed on every converge even though nothing ran.
-  # `start` is null exactly when the command did not run, which separates a
-  # real success from a skip; rc still separates success from failure, which
-  # is what this condition was added for given failed_when: false.
-  changed_when: _favicon_dl.rc == 0 and _favicon_dl.start is not none
+    argv: ["{{ setup_dir }}/scripts/gatherd-fetch-webapp-icons", "{{ target_home }}/.local/share/ice/icons"]
+    stdin: >-
+      {%- set out = [] -%}
+      {%- for app in web_apps -%}
+      {{- out.append({'name': app.codename, 'app_store_id': app.app_store_id | default('') | string, 'icon_url': app.icon_url | default(''),
+                      'fallback': 'https://icons.duckduckgo.com/ip3/' ~ (app.url | urlsplit('hostname')) ~ '.ico'}) or '' -}}
+      {%- endfor -%}
+      {{ out | to_json }}
+  register: _webapp_icons
+  changed_when: _webapp_icons.stdout != ''
   failed_when: false
 
-- name: Report web app favicons that could not be fetched or converted
+- name: Report web app icons that could not be fetched or converted
   ansible.builtin.debug:
-    msg: "Favicon failed for {{ item.item.codename }}: {{ item.stderr | default('skipped') | trim }}"
-  loop: "{{ _favicon_dl.results }}"
-  loop_control:
-    label: "{{ item.item.codename | default('?') }}"
-  when:
-    - item.rc is defined
-    - item.rc != 0
+    msg: "{{ _webapp_icons.stderr_lines }}"
+  when: _webapp_icons.stderr != ''
 
 - name: Download and verify web app browser extensions
   # Helium cannot install from the Web Store at all: the extension update URL is
@@ -177,33 +160,6 @@
   when:
     - item.rc is defined
     - item.rc != 0
-
-- name: Download the speech model for Waterfox web apps
-  # Otherwise the first speaking exercise pays for a ~44MB download mid-lesson.
-  # The add-on fetches its model at browser startup when cacheDefaultModel is set,
-  # so one headless run here gets it onto disk while the machine is converging.
-  # Non-fatal: without it the old first-use download still works.
-  ansible.builtin.command:
-    argv:
-      - "{{ setup_dir }}/scripts/gatherd-warm-speech-model"
-      - waterfox
-      - "{{ target_home }}/.local/share/ice/waterfox-profiles/{{ item.codename }}"
-      - "300"
-    creates: "{{ target_home }}/.local/share/ice/waterfox-profiles/{{ item.codename }}/.gatherd-model-warmed"
-  loop: "{{ waterfox_web_apps }}"
-  loop_control:
-    label: "{{ item.codename }}"
-  register: _speech_model_warm
-  # rc alone is not enough: a command skipped by `creates:` also returns rc 0,
-  # so `rc == 0` reported changed on every converge even though nothing ran.
-  # `start` is null exactly when the command did not run, which separates a
-  # real success from a skip; rc still separates success from failure, which
-  # is what this condition was added for given failed_when: false.
-  changed_when: _speech_model_warm.rc == 0 and _speech_model_warm.start is not none
-  failed_when: false
-  # 44 MB, and only a running Waterfox can fetch it, so a stick cannot carry it.
-  # Somebody using a stick is short of network: Waterfox gets it on first use.
-  when: not lookup('env', 'GATHERD_STICK')
 
 - name: Re-create web app desktop entries now the extensions are on disk
   ansible.builtin.import_tasks: web_app_entries.yml

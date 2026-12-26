@@ -654,8 +654,7 @@ replaces the current "iCloud syncs on unlock" verify step.
 - **1Password in the Duolingo web app needs a manual Ctrl+R**: Waterfox starts
   extensions only after the window opens, so the page the launcher passes on the
   command line loads before 1Password is running and never gets it
-  (`ext-backgroundPage.js:1155`; the converge's headless speech-model run means
-  the human's first launch is never the profile's first start). The setup notes
+  (`ext-backgroundPage.js:1155`). The setup notes
   tell you to reload. Measured alternatives if that grates: a local stub page
   that redirects after ~2s, or a two-file helper extension in the profile that
   reloads 1s after extensions start -- the latter worked in a copy of the real

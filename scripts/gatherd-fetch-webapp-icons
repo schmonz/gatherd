@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Fetch the icon of every web app that has none yet, in one process.
+
+Reads JSON on stdin: [{"name", "app_store_id", "icon_url", "fallback"}], and runs
+gatherd-fetch-webapp-icon for each. Prints the names it fetched. One that cannot
+be had is explained on stderr, and is not an error: the app works without it.
+
+Usage: gatherd-fetch-webapp-icons <directory>
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+fetcher = os.environ.get('GATHERD_ICON_FETCHER',
+                         str(Path(__file__).resolve().parent / 'gatherd-fetch-webapp-icon'))
+directory = Path(sys.argv[1])
+for app in json.load(sys.stdin):
+    icon = directory / f'{app["name"]}.png'
+    if icon.exists():
+        continue
+    done = subprocess.run([fetcher, str(icon), app['app_store_id'], app['icon_url'], app['fallback']],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if done.returncode == 0:
+        print(app['name'])
+    else:
+        print(f'{app["name"]}: {done.stderr.strip()}', file=sys.stderr)

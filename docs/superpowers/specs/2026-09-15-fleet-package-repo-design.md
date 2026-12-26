@@ -260,12 +260,13 @@ which is also how a broken builder gets noticed.
 Each step is useful alone and gets its own plan.
 
 1. **Builder:** VM, nightly run, signing, manifest.
-2. **Home and Tailscale delivery:** `gatherd-fetch-fleet`, REST's new order,
+2. **Home and Tailscale delivery:** (`plans/2026-12-25-fleet-delivery.md`) `gatherd-fetch-fleet`, REST's new order,
    Firefox and the WiFi driver in `postinstall`, the real-connectivity check
    (`robust-convergence` Task 4), the retry timer, the gate. This is the step
    that fixes the load.
-3. **The stick.**
-4. **Inventory and budget.** Independent, any time after step 2.
+3. **The stick:** `plans/2026-12-25-fleet-stick.md`.
+4. **Inventory and budget:** `plans/2026-12-25-converge-budget.md`. Independent,
+   any time after step 2.
 
 The Arch installer (`plans/2026-06-29-arch-bootstrap-migration.md`) follows the
 stick, so that it can use the stick for the base install. Artix follows that.

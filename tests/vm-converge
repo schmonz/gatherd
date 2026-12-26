@@ -12,6 +12,8 @@
 # Usage: tests/vm-converge [--rebuild-base] <scenario>...
 #        tests/vm-converge --list
 set -u
+# sort and comm must agree on an order, whatever the caller's locale.
+export LC_ALL=C
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="${GATHERD_FLEET_DIR:-$HOME/.local/share/gatherd-fleet}"

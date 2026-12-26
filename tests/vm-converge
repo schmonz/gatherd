@@ -17,7 +17,6 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="${GATHERD_FLEET_DIR:-$HOME/.local/share/gatherd-fleet}"
 BASE="$DIR/images/gatherd-base.qcow2"
 BASE_MAX_AGE=14
-HOME_REPO="$DIR/repo/x86_64"
 : "${VM_CPUS:=6}" "${VM_MEM:=8192}"
 # shellcheck source=fleet/vm.sh
 . "$REPO/fleet/vm.sh"
@@ -116,6 +115,21 @@ unchanged() { # the recap of the last run of a playbook shows nothing done
 
 healthy() { in_vm sh /usr/local/lib/gatherd/tests/lib/converge-assertions.sh; }
 
+offline() { # nothing leaves the VM but the answers to this script's own ssh
+    in_vm 'nft -f - <<NFT
+table inet vmtest {
+    chain out {
+        type filter hook output priority -300; policy accept;
+        oifname "lo" accept
+        tcp sport 22 accept
+        reject
+    }
+}
+NFT'
+}
+
+online() { in_vm nft delete table inet vmtest; }
+
 # -- scenarios --------------------------------------------------------------
 
 scenario_baseline() { # everything reachable, twice
@@ -127,6 +141,20 @@ scenario_baseline() { # everything reachable, twice
     assert "changes nothing" unchanged site-core
     assert "REST again" play site-async
     assert "changes nothing" unchanged site-async
+}
+
+scenario_core_offline() { # CORE alone, with no network at all
+    boot core-offline
+    offline
+    refute "the VM is offline" in_vm curl -s --max-time 5 -o /dev/null https://archlinux.org
+    assert "CORE converges" play site-core
+    assert "the fleet repo is registered, and trusts only signed packages" in_vm \
+        '[ "$(pacman-conf --repo gatherd-fleet | tr "\n" " ")" = "Server = file:///var/cache/gatherd-fleet SigLevel = PackageRequired SigLevel = PackageTrustedOnly SigLevel = DatabaseOptional SigLevel = DatabaseTrustedOnly Usage = All " ] || { pacman-conf --repo gatherd-fleet; false; }'
+    assert "its key is trusted" in_vm \
+        'gpg --homedir /etc/pacman.d/gnupg --batch --list-sigs --with-colons gatherd | grep -q :10l:'
+    assert "pacman still works" in_vm 'pacman -Sp --print-format %n bash >/dev/null'
+    assert "CORE again" play site-core
+    assert "changes nothing" unchanged site-core
 }
 
 # ---------------------------------------------------------------------------

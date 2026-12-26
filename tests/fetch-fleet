@@ -171,7 +171,9 @@ check('an older manifest is refused', m.offers('one') == '2-1' and m.offers('thr
 
 
 (m.db / 'local/vcs-git-r20.9c707dc-1').mkdir()
+fleet.publish(('two', '1:1-1'), ('three', '1-1'), day=20)
 m.want('vcs-git', 'dropped')
+m.fetch()
 m.fetch()
 check('an installed package the fleet has dropped is still asked for, others are not',
       'vcs-git' in m.run.stdout and 'dropped' not in m.run.stdout, m.run.stdout)

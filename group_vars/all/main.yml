@@ -448,6 +448,16 @@ aur_ti_files_packages:
 aur_ti_calcs_packages:
   - libticalcs
 
+# Where AUR and vendored packages come from: built and signed on pet-power-plant
+# (fleet/), fetched into a local repository by scripts/gatherd-fetch-fleet.
+fleet_repo_name: gatherd-fleet
+fleet_repo_dir: /var/cache/gatherd-fleet
+fleet_key: F00BD7F3B39D773ACF4D8C9EA219FE22522A3274
+# The same machine twice: by its name at home, then by its name on the tailnet.
+fleet_sources:
+  - http://pet-power-plant.local:8737
+  - http://pet-power-plant:8737
+
 # Local pacman repository that AUR builds land in. aurutils builds each package
 # as the unprivileged target_user and adds it here with repo-add; root then
 # installs it with an ordinary `pacman -S`. That is the whole reason this repo

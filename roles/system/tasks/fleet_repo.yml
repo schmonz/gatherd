@@ -1,0 +1,66 @@
+---
+# Register the repository that every AUR and vendored package comes from. CORE,
+# because none of this needs the network or installs anything: it makes an empty
+# local repository that REST fills (scripts/gatherd-fetch-fleet, which also says
+# why pacman reads a local directory and not the network).
+#
+# The order is the safety. pacman refuses every operation when a registered
+# repository has no database in /var/lib/pacman/sync, so that exists before
+# pacman.conf mentions the repository, never after.
+
+- name: Create the local fleet repository
+  ansible.builtin.file:
+    path: "{{ fleet_repo_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Initialize the fleet repository database
+  ansible.builtin.command: "repo-add -q {{ fleet_repo_dir }}/{{ fleet_repo_name }}.db.tar.gz"
+  args:
+    creates: "{{ fleet_repo_dir }}/{{ fleet_repo_name }}.db.tar.gz"
+
+- name: Give pacman its copy of the fleet database
+  ansible.builtin.copy:
+    src: "{{ fleet_repo_dir }}/{{ fleet_repo_name }}.db.tar.gz"
+    dest: "/var/lib/pacman/sync/{{ fleet_repo_name }}.db"
+    remote_src: true
+    force: false
+    mode: '0644'
+
+- name: Look for the fleet builder's key in pacman's keyring
+  ansible.builtin.command: "gpg --homedir /etc/pacman.d/gnupg --batch --list-sigs --with-colons {{ fleet_key }}"
+  register: _fleet_key
+  changed_when: false
+  failed_when: false
+
+# What makes pacman trust a key is its own local signature on it, which gpg lists
+# with the class `10l` (measured), so that is what is looked for and not the key.
+- name: Trust the fleet builder's key
+  ansible.builtin.shell: |
+    set -e
+    pacman-key --add {{ setup_dir }}/files/gatherd-fleet.asc
+    pacman-key --lsign-key {{ fleet_key }}
+  changed_when: true
+  when: "':10l:' not in _fleet_key.stdout"
+
+- name: List where fleet packages are fetched from
+  ansible.builtin.copy:
+    dest: /etc/gatherd/fleet-sources
+    # Not overwritten, so that one machine can be pointed elsewhere by hand.
+    force: false
+    content: |
+      # Where gatherd-fetch-fleet looks for packages, in order.
+      {{ fleet_sources | join('\n') }}
+    mode: '0644'
+
+- name: Register the fleet repository with pacman
+  ansible.builtin.blockinfile:
+    path: /etc/pacman.conf
+    marker: "# {mark} ANSIBLE MANAGED BLOCK gatherd fleet repository"
+    block: |
+      [{{ fleet_repo_name }}]
+      SigLevel = PackageRequired DatabaseOptional
+      Server = file://{{ fleet_repo_dir }}
+  notify: Etckeeper commit

@@ -136,9 +136,13 @@ within() { # <seconds> <condition>, checked in the VM
     done
 }
 
-unchanged() { # the recap of the last run of a playbook shows nothing done
-    grep -qE '^localhost +:.*changed=0[[:space:]].*failed=0[[:space:]]' "$RUN/$1.log" ||
-        { grep -B3 -E '^changed:' "$RUN/$1.log" | grep ^TASK; return 1; }
+unchanged() { # the last run of core or rest found nothing to do
+    # rest_again makes REST run by deleting its sentinel, so writing that again
+    # is the one change that does not count.
+    awk '/^TASK \[/ { task = $0; sub(/\] \*+$/, "]", task) }
+         /^changed:/ && task !~ /Mark slow setup complete/ { print "     changed: " task; bad = 1 }
+         /^localhost +:/ { recap = 1; if ($0 !~ /failed=0/) bad = 1 }
+         END { exit bad || !recap }' "$RUN/$1.log"
 }
 
 healthy() { in_vm sh /usr/local/lib/gatherd/tests/lib/converge-assertions.sh; }

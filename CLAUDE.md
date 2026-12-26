@@ -243,6 +243,19 @@ state (`/etc/pacman.conf`, PAM, systemd defaults) should arrive with one, becaus
 the thing that eventually depends on that state may well be hardware-gated and
 therefore invisible here.
 
+## Converge budget
+
+gatherd is for limited old machines, so what a converge may cost is a test.
+`tests/vm-converge --small budget` measures a fresh one on 2 CPUs and 2G and holds
+it to `tests/budget.json`. When it fails it names the tasks behind the figure.
+Before raising a limit, ask in this order: does this have to happen at all, can
+pet-power-plant do it once for everybody (`packaging/`, as with Waterfox's speech
+model), can one process do it instead of one per item (`gatherd-write-files`)? A
+task that needs more than its share and has no better place goes in `excused`, with
+the reason.
+
+`gatherd-measure-converge` prints what the last converge cost a real machine.
+
 ## Code style
 
 **Task names read like imperative sentences.** A good task name makes the play log

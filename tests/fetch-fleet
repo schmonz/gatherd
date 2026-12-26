@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Tests for gatherd-fetch-fleet, with a real key, real packages, the real
+server, and real pacman tools against scratch databases.
+
+Needs pacman, repo-add, gpg and bsdtar. The disk-full case also needs to be
+allowed to make a user namespace.
+
+Usage: tests/fetch-fleet
+"""
+import datetime
+import fcntl
+import hashlib
+import http.server
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SCRIPT = REPO / 'scripts/gatherd-fetch-fleet'
+passed = failed = 0
+WORK = Path(tempfile.mkdtemp())
+KEY, OTHER = WORK / 'key', WORK / 'other'
+children = []
+
+
+def check(what, ok, detail=''):
+    global passed, failed
+    if ok:
+        passed += 1
+        print('ok  ', what)
+    else:
+        failed += 1
+        print('FAIL', what, str(detail)[-1500:])
+
+
+def gpg(home, *args, **kw):
+    return subprocess.run(['gpg', '--homedir', str(home), '--batch', '--yes', '-q', *map(str, args)],
+                          check=True, capture_output=True, **kw)
+
+
+for home in (KEY, OTHER):
+    home.mkdir(mode=0o700)
+    gpg(home, '--passphrase', '', '--quick-gen-key', 'fleet@example.invalid', 'ed25519', 'sign', 'never')
+KEYRING = WORK / 'fleet.asc'
+gpg(KEY, '--armor', '--output', KEYRING, '--export')
+
+
+def fname(name, version):
+    return f'{name}-{version}-any.pkg.tar.zst'
+
+
+class Fleet:
+    """What the builder publishes."""
+
+    def __init__(self):
+        self.dir = Path(tempfile.mkdtemp(dir=WORK))
+        self.day = 1
+
+    def publish(self, *packages, key=KEY, day=None, body=b'x'):
+        entries = []
+        for name, version in packages:
+            path = self.dir / fname(name, version)
+            if not path.exists():
+                tree = Path(tempfile.mkdtemp(dir=WORK))
+                (tree / '.PKGINFO').write_text(
+                    f'pkgname = {name}\npkgbase = {name}\npkgver = {version}\npkgdesc = t\n'
+                    f'url = t\nbuilddate = 1\npackager = t\nsize = 1\narch = any\n')
+                (tree / 'usr').mkdir()
+                (tree / 'usr/body').write_bytes(body)
+                subprocess.run(['bsdtar', '--zstd', '-cf', path, '-C', tree, '.PKGINFO', 'usr'], check=True)
+                gpg(KEY, '--output', f'{path}.sig', '--detach-sign', path)
+            data = path.read_bytes()
+            entries.append({'name': name, 'version': version, 'pkgbase': name, 'filename': path.name,
+                            'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data),
+                            'findings': [], 'built_against': {}, 'retry': False})
+        self.day = day or self.day + 1
+        built = datetime.datetime(2030, 1, 1) + datetime.timedelta(days=self.day)
+        plain = self.dir / 'plain'
+        plain.write_text(json.dumps({'format': 1, 'gatherd_head': 'f' * 40, 'failed': [],
+                                     'built_at': built.strftime('%Y-%m-%dT%H:%M:%SZ'), 'packages': entries}))
+        gpg(key, '--output', self.dir / 'manifest.asc', '--clear-sign', plain)
+        return self
+
+    def serve(self):
+        child = subprocess.Popen([str(REPO / 'fleet/serve'), '--port', '0', '--bind', '127.0.0.1', str(self.dir)],
+                                 stdout=subprocess.PIPE, stderr=open(self.dir / 'access', 'w'), text=True)
+        children.append(child)
+        return 'http://127.0.0.1:' + re.search(r':(\d+)', child.stdout.readline()).group(1)
+
+    def asked(self, name):
+        return (self.dir / 'access').read_text().count(f'GET /{name} ')
+
+
+class Machine:
+    def __init__(self, *sources):
+        self.dir = Path(tempfile.mkdtemp(dir=WORK))
+        self.cache, self.db = self.dir / 'cache', self.dir / 'db'
+        (self.db / 'sync').mkdir(parents=True)
+        (self.db / 'local').mkdir()
+        self.cache.mkdir()
+        subprocess.run(['repo-add', '-q', self.cache / 'gatherd-fleet.db.tar.gz'], check=True, capture_output=True)
+        self.sources(*sources)
+
+    def sources(self, *urls):
+        (self.dir / 'sources').write_text('# comment\n' + '\n'.join(urls) + '\n')
+
+    def env(self):
+        return {**os.environ, 'GATHERD_FLEET_CACHE': str(self.cache),
+                'GATHERD_FLEET_SOURCES': str(self.dir / 'sources'), 'GATHERD_FLEET_KEYRING': str(KEYRING),
+                'GATHERD_FLEET_LOCK': str(self.dir / 'lock'), 'GATHERD_PACMAN_DB': str(self.db),
+                'GATHERD_ASYNC_SENTINEL': str(self.dir / 'converged')}
+
+    def fetch(self, *args, prefix=(), **env):
+        self.run = subprocess.run([*prefix, str(SCRIPT), *map(str, args)], capture_output=True, text=True,
+                                  env={**self.env(), **env}, timeout=120)
+        return self.run.returncode
+
+    def want(self, *names, **kw):
+        return self.fetch('--want', *names, **kw)
+
+    def pacman(self, *args):
+        conf = self.dir / 'pacman.conf'
+        conf.write_text('[options]\nArchitecture = auto\nSigLevel = Never\n'
+                        f'[gatherd-fleet]\nServer = file://{self.cache}\n')
+        return subprocess.run(['pacman', '--config', conf, '--dbpath', self.db, *args],
+                              capture_output=True, text=True)
+
+    def offers(self, name):
+        done = self.pacman('-Sp', '--print-format', '%v', name)
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    def files(self):
+        return sorted(p.name for p in self.cache.glob('*.zst'))
+
+    def everything(self):
+        return {p.name: p.read_bytes() for p in self.cache.iterdir() if p.is_file()}
+
+
+# 1. The ordinary case.
+fleet = Fleet().publish(('one', '1-1'), ('two', '1:1-1'), ('three', '1-1'))
+url = fleet.serve()
+m = Machine(url)
+check('wanted packages arrive', m.want('one', 'two') == 0, m.run.stderr)
+check('pacman offers them', m.offers('one') == '1-1' and m.offers('two') == '1:1-1', m.pacman('-Sl').stdout)
+check('and nothing else is fetched', m.files() == [fname('one', '1-1'), fname('two', '1:1-1')], m.files())
+check('their signatures come too', (m.cache / (fname('one', '1-1') + '.sig')).exists())
+m.want('one', 'two')
+check('a second run downloads nothing again', fleet.asked(fname('one', '1-1')) == 1)
+check('earlier wants are remembered', m.want('three') == 0 and len(m.files()) == 3)
+check('files are readable by pacman\'s download user',
+      all(p.stat().st_mode & 0o044 == 0o044 for p in m.cache.iterdir()))
+
+# 2. An upgrade.
+fleet.publish(('one', '2-1'), ('two', '1:1-1'), ('three', '1-1'))
+check('a plain run brings new versions of what is wanted', m.fetch() == 0 and m.offers('one') == '2-1', m.run.stderr)
+check('and drops the superseded file', fname('one', '1-1') not in m.files() and
+      not (m.cache / (fname('one', '1-1') + '.sig')).exists(), m.files())
+fleet.publish(('two', '1:1-1'), ('three', '1-1'))
+check('a package the fleet no longer has is missing by name', m.fetch() == 3 and m.run.stdout.split() == ['one'], m.run.stdout)
+check('but the copy on hand is kept', m.offers('one') == '2-1')
+fleet.publish(('one', '1-1'), ('two', '1:1-1'), day=1)
+m.fetch()
+check('an older manifest is refused', m.offers('one') == '2-1' and m.offers('three') == '1-1', m.run.stderr)
+
+
+(m.db / 'local/vcs-git-r20.9c707dc-1').mkdir()
+m.want('vcs-git', 'dropped')
+m.fetch()
+check('an installed package the fleet has dropped is still asked for, others are not',
+      'vcs-git' in m.run.stdout and 'dropped' not in m.run.stdout, m.run.stdout)
+
+# 3. Sources that misbehave.
+class Portal(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        page = b'<html>Welcome to the Hotel. Please log in.</html>' * 100
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+
+    def log_message(self, *args):
+        pass
+
+
+portal = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Portal)
+threading.Thread(target=portal.serve_forever, daemon=True).start()
+hotel = f'http://127.0.0.1:{portal.server_address[1]}'
+fleet = Fleet().publish(('one', '1-1'), ('two', '1-1'))
+url = fleet.serve()
+m = Machine(url)
+m.want('one')
+before = m.everything()
+m.sources(hotel)
+check('a login page is not a repo', m.want('one', 'two') == 3 and m.run.stdout.split() == ['two'], m.run.stdout + m.run.stderr)
+after = m.everything()
+after.pop('wanted'), before.pop('wanted')
+check('and leaves no trace of itself', after == before, set(after) ^ set(before))
+check('pacman still works', m.offers('one') == '1-1')
+m.sources('http://127.0.0.1:9', hotel, url)
+check('a dead source and a portal are passed over for a good one', m.want('two') == 0, m.run.stderr)
+m = Machine('http://127.0.0.1:9')
+check('nothing reachable: every name is missing', m.want('one', 'two') == 3 and m.run.stdout.split() == ['one', 'two'])
+check('without a traceback', 'Traceback' not in m.run.stderr, m.run.stderr)
+
+evil = Fleet().publish(('one', '9-9'), key=OTHER)
+m = Machine(evil.serve())
+check("somebody else's manifest is refused", m.want('one') == 3 and not m.files(), m.run.stderr)
+fleet = Fleet().publish(('one', '1-1'), ('two', '1-1'), ('three', '1-1'), ('four', '1-1'))
+path = fleet.dir / fname('one', '1-1')
+path.write_bytes(path.read_bytes()[:-1] + b'!')
+path = fleet.dir / fname('two', '1-1')
+path.write_bytes(path.read_bytes()[:50])
+(fleet.dir / (fname('three', '1-1') + '.sig')).write_bytes((fleet.dir / (fname('four', '1-1') + '.sig')).read_bytes())
+m = Machine(fleet.serve())
+check('altered, cut short and wrongly signed packages are missing, one by one',
+      m.want('one', 'two', 'three', 'four') == 3 and sorted(m.run.stdout.split()) == ['one', 'three', 'two'], m.run.stdout)
+check('and the good one is not', m.offers('four') == '1-1' and m.files() == [fname('four', '1-1')], m.files())
+check('no partial files stay', not list(m.cache.glob('*.part')))
+check('a name nobody ever published is missing', m.want('nonesuch') == 3 and 'nonesuch' in m.run.stdout)
+
+# 4. --check
+fleet = Fleet().publish(('one', '1-1'), day=4)
+url = fleet.serve()
+m = Machine('http://127.0.0.1:9', url)
+before = m.everything()
+check('--check names the source and its date', m.fetch('--check') == 0 and
+      m.run.stdout.split() == [url, '2030-01-05T00:00:00Z'], m.run.stdout)
+check('and changes nothing', m.everything() == before)
+m.sources(hotel)
+check('--check with no source exits 3', m.fetch('--check') == 3 and m.run.stdout == '')
+
+# 5. The stick.
+stick = WORK / 'stick'
+old = Fleet().publish(('one', '1-1'), ('two', '1-1'), day=1)
+shutil.copytree(old.dir, stick / 'fleet')
+new = Fleet().publish(('one', '2-1'), ('two', '1-1'), day=9)
+m = Machine(new.serve())
+check('on a repave the stick wins, though older', m.fetch('--stick', stick, '--want', 'one') == 0 and
+      m.offers('one') == '1-1', m.run.stderr)
+check('later, without it, the network does', m.fetch() == 0 and m.offers('one') == '2-1', m.run.stderr)
+check('and plugging it back in changes nothing', m.fetch('--stick', stick) == 0 and m.offers('one') == '2-1', m.run.stderr)
+(new.dir / fname('two', '1-1')).unlink()
+check('a file the network lacks is taken from the stick', m.fetch('--stick', stick, '--want', 'two') == 0 and
+      m.offers('two') == '1-1', m.run.stderr)
+
+# 6. Interruptions.
+fleet = Fleet().publish(('one', '1-1'))
+m = Machine(fleet.serve())
+m.want('one', GATHERD_FLEET_STOP_BEFORE='database')
+check('killed before the database step: not offered yet', m.run.returncode == 9 and m.offers('one') is None)
+check('the next run finishes the job', m.fetch() == 0 and m.offers('one') == '1-1', m.run.stderr)
+check('without downloading again', fleet.asked(fname('one', '1-1')) == 1)
+fleet.publish(('one', '2-1'))
+m.fetch(GATHERD_FLEET_STOP_BEFORE='sync')
+check('killed before pacman knows of the new one: the old is still there to install',
+      m.offers('one') == '1-1' and fname('one', '1-1') in m.files(), m.files())
+check('and again the next run finishes', m.fetch() == 0 and m.offers('one') == '2-1' and
+      m.files() == [fname('one', '2-1')], m.files())
+
+fleet = Fleet().publish(('big', '1-1'), body=os.urandom(6_000_000))
+fleet.publish(('big', '1-1'), ('small', '1-1'))
+m = Machine(fleet.serve())
+m.want('small')
+inside = (f'mount -t tmpfs -o size=4m none {m.dir}/full && cp -a {m.cache}/. {m.dir}/full/ && '
+          f'{{ {SCRIPT} --want big; echo "rc=$?"; ls {m.dir}/full; }}')
+done = subprocess.run(['unshare', '-rm', 'sh', '-c', f'mkdir {m.dir}/full; {inside}'], capture_output=True, text=True,
+                      env={**m.env(), 'GATHERD_FLEET_CACHE': f'{m.dir}/full'})
+check('a full disk: missing, not broken', 'rc=3' in done.stdout and fname('small', '1-1') in done.stdout and
+      '.part' not in done.stdout and 'Traceback' not in done.stderr, done.stdout + done.stderr)
+
+# 7. Company.
+fleet = Fleet().publish(('one', '1-1'))
+m = Machine(fleet.serve())
+lock = m.db / 'db.lck'
+lock.write_text('')
+late = subprocess.Popen([str(SCRIPT), '--want', 'one'], env=m.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+time.sleep(2)
+check("it waits for pacman to finish", late.poll() is None and lock.exists())
+lock.unlink()
+check('and then goes on', late.wait(30) == 0 and m.offers('one') == '1-1', late.stderr.read())
+check('leaving no lock of its own', not lock.exists())
+fleet.publish(('one', '2-1'))
+lock.write_text('')
+m.fetch(GATHERD_FLEET_PATIENCE='1')
+check("a lock that stays is never broken", lock.exists() and m.run.returncode == 3, m.run.stderr)
+lock.unlink()
+with open(m.dir / 'lock', 'w') as held:
+    fcntl.flock(held, fcntl.LOCK_EX)
+    late = subprocess.Popen([str(SCRIPT)], env=m.env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1.5)
+    waiting = late.poll() is None
+check('two at once take turns', waiting and late.wait(30) == 0 and m.offers('one') == '2-1')
+
+for child in children:
+    child.terminate()
+shutil.rmtree(WORK, ignore_errors=True)
+print(f'\n{passed} passed, {failed} failed')
+sys.exit(failed != 0)

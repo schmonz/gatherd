@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Keep this machine's copy of the fleet repository.
+
+pet-power-plant builds and signs the AUR and vendored packages (fleet/). This
+fetches the ones this machine wants into /var/cache/gatherd-fleet, which is the
+only place pacman looks for them.
+
+pacman is not pointed at the network itself, because it treats one broken
+repository as everyone's problem. Measured with pacman 7.1.0: when a source
+answers with a captive portal's login page, or is a directory that is not there,
+`pacman -Sy` fails for every repository; and when a database lists an upgrade
+whose file cannot be had, `pacman -Syu` upgrades nothing at all. So the database
+here never names a file that is not already on the disk, checked and signed.
+
+A source that cannot prove itself counts as no source. Everything is written
+beside its final name and renamed, so being killed at any point leaves a working
+repository and the next run picks up from there.
+
+Usage: gatherd-fetch-fleet [--stick DIR] [--want NAME...]
+         Fetch the current version of every wanted package. Names given with
+         --want are remembered. Exit 0 if all are at hand, 3 if some are not,
+         with their names on stdout.
+       gatherd-fetch-fleet --check
+         Print the first source with a valid manifest, and its date. Exit 0, or 3
+         if there is none.
+       Exit 1 if it could not run.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+NAME = 'gatherd-fleet'
+# Overridable so that tests can run this unprivileged, against scratch copies.
+CACHE = Path(os.environ.get('GATHERD_FLEET_CACHE', '/var/cache/gatherd-fleet'))
+SOURCES = Path(os.environ.get('GATHERD_FLEET_SOURCES', '/etc/gatherd/fleet-sources'))
+KEYRING = Path(os.environ.get('GATHERD_FLEET_KEYRING',
+                              Path(__file__).resolve().parent.parent / 'files/gatherd-fleet.asc'))
+LOCK = Path(os.environ.get('GATHERD_FLEET_LOCK', '/run/gatherd-fleet.lock'))
+PACMAN = Path(os.environ.get('GATHERD_PACMAN_DB', '/var/lib/pacman'))
+CONVERGED = Path(os.environ.get('GATHERD_ASYNC_SENTINEL', '/etc/gatherd/async-complete'))
+PATIENCE = float(os.environ.get('GATHERD_FLEET_PATIENCE', 600))
+STOP = os.environ.get('GATHERD_FLEET_STOP_BEFORE')
+
+PACKAGE = re.compile(r'[a-zA-Z0-9@_+][a-zA-Z0-9@._+:~-]*\.pkg\.tar\.zst')
+DATABASE = f'{NAME}.db.tar.gz'
+MANIFEST_LIMIT = 4 << 20
+
+
+class CannotRun(Exception):
+    pass
+
+
+def say(*words):
+    print('gatherd-fetch-fleet:', *words, file=sys.stderr)
+
+
+def stop_before(point):
+    if STOP == point:
+        os._exit(9)
+
+
+# -- getting things --------------------------------------------------------
+
+def download(url, target, *limits):
+    """Fetch url to target. True if something arrived; what it is, is not known."""
+    # IPv4 only: at home the server's name also resolves to public IPv6
+    # addresses, which it refuses to serve. No redirects: only a portal would.
+    done = subprocess.run(
+        ['curl', '-4', '--silent', '--show-error', '--fail', '--connect-timeout', '3',
+         *limits, '--output', str(target), '--', url], capture_output=True, text=True)
+    if done.returncode != 0:
+        say(f'{url}: {done.stderr.strip() or done.returncode}')
+    return done.returncode == 0
+
+
+class Keys:
+    def __init__(self, scratch):
+        self.ring = scratch / 'keyring.gpg'
+        done = subprocess.run(['gpg', '--homedir', str(scratch), '--batch', '--yes', '--dearmor',
+                               '--output', str(self.ring), str(KEYRING)], capture_output=True, text=True)
+        if done.returncode != 0:
+            raise CannotRun(f'cannot read {KEYRING}: {done.stderr.strip()}')
+
+    def verify(self, *args):
+        # The status is the only answer. gpgv writes --output even when the
+        # signature is bad (measured), so its output proves nothing.
+        return subprocess.run(['gpgv', '--quiet', '--keyring', str(self.ring), *map(str, args)],
+                              capture_output=True).returncode == 0
+
+
+class Source:
+    """Somewhere packages come from: a URL, or a directory on a stick."""
+
+    def __init__(self, where, keys, scratch):
+        self.where, self.manifest = where, None
+        self.is_stick = isinstance(where, Path)
+        signed = scratch / 'manifest.asc'
+        plain = scratch / 'manifest.json'
+        signed.unlink(missing_ok=True)
+        plain.unlink(missing_ok=True)
+        if not self.get('manifest.asc', signed, '--max-time', '15',
+                        '--max-filesize', str(MANIFEST_LIMIT)):
+            return
+        if not keys.verify('--output', plain, signed):
+            say(f'{where}: not a manifest signed by the fleet builder')
+            return
+        self.signed = signed.read_bytes()
+        self.manifest = read_manifest(plain, where)
+
+    def get(self, name, target, *limits):
+        if self.is_stick:
+            try:
+                shutil.copyfile(self.where / name, target)
+            except OSError as failure:
+                say(f'{self.where / name}: {failure.strerror}')
+                return False
+            return True
+        return download(f'{self.where}/{name}', target, *limits)
+
+
+def read_manifest(path, where):
+    try:
+        manifest = json.loads(path.read_text())
+        if manifest['format'] != 1:
+            say(f'{where}: manifest format {manifest["format"]} is newer than this gatherd')
+            return None
+        packages = {}
+        for entry in manifest['packages']:
+            if not PACKAGE.fullmatch(entry['filename']):
+                raise ValueError(entry['filename'])
+            packages[str(entry['name'])] = {
+                'filename': entry['filename'], 'sha256': str(entry['sha256']),
+                'size': int(entry['size'])}
+        return {'built_at': str(manifest['built_at']), 'packages': packages}
+    except (OSError, ValueError, KeyError, TypeError) as failure:
+        say(f'{where}: cannot read the manifest: {failure!r}')
+        return None
+
+
+def digest(path):
+    with open(path, 'rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
+
+
+def settle(partial, target):
+    partial.chmod(0o644)                # pacman downloads as another user
+    with open(partial, 'rb') as handle:
+        os.fsync(handle.fileno())
+    os.replace(partial, target)
+
+
+def obtain(entry, sources, keys):
+    """Put one package and its signature in the cache. True if they are there."""
+    target = CACHE / entry['filename']
+    signature = CACHE / f'{entry["filename"]}.sig'
+    if target.exists() and signature.exists():
+        return True                     # only ever gets this name once checked
+    parts = CACHE / f'{target.name}.part', CACHE / f'{signature.name}.part'
+    try:
+        if shutil.disk_usage(CACHE).free < entry['size'] + (1 << 20):
+            say(f'{target.name}: not enough disk space')
+            return False
+        for source in sources:
+            if not source.get(target.name, parts[0], '--speed-limit', '1024', '--speed-time', '60',
+                              '--max-filesize', str(entry['size'])):
+                continue
+            if parts[0].stat().st_size != entry['size'] or digest(parts[0]) != entry['sha256']:
+                say(f'{target.name}: what {source.where} sent is not what the manifest describes')
+                continue
+            if not source.get(signature.name, parts[1], '--max-time', '30', '--max-filesize', '65536') \
+                    or not keys.verify(parts[1], parts[0]):
+                say(f'{target.name}: no valid signature from {source.where}')
+                continue
+            settle(parts[1], signature)
+            settle(parts[0], target)
+            return True
+    except OSError as failure:
+        say(f'{target.name}: {failure}')
+    finally:
+        for part in parts:
+            part.unlink(missing_ok=True)
+    return False
+
+
+# -- the local repository --------------------------------------------------
+
+def listed(database):
+    """{name: filename} in a pacman database."""
+    if not database.exists():
+        return {}
+    done = subprocess.run(['bsdtar', '-xOf', str(database), '*/desc'], capture_output=True, text=True)
+    return {name: filename for filename, name in
+            re.findall(r'%FILENAME%\n(.*)\n(?:.*\n)*?%NAME%\n(.*)\n', done.stdout)}
+
+
+def on_disk():
+    """{name: [filename]} for every checked package here."""
+    found = {}
+    for path in sorted(CACHE.glob('*.pkg.tar.zst')):
+        if Path(f'{path}.sig').exists():
+            found.setdefault(path.name.rsplit('-', 3)[0], []).append(path.name)
+    return found
+
+
+def rebuild(packages):
+    """Make the database name exactly one version of each package on the disk."""
+    database = CACHE / DATABASE
+    now, keep = listed(database), {}
+    for name, files in on_disk().items():
+        current = packages.get(name, {}).get('filename')
+        keep[name] = next((f for f in (current, now.get(name)) if f in files), files[-1])
+    if keep != now or not database.exists():
+        scratch = CACHE / '.new'
+        shutil.rmtree(scratch, ignore_errors=True)
+        scratch.mkdir()
+        try:
+            if database.exists():
+                shutil.copyfile(database, scratch / DATABASE)
+            add = [CACHE / f for name, f in keep.items() if now.get(name) != f]
+            drop = [name for name in now if name not in keep]
+            # An empty repo-add makes the empty database a new cache needs.
+            commands = [['repo-add', '-q', scratch / DATABASE, *add]]
+            if drop:
+                commands.append(['repo-remove', '-q', scratch / DATABASE, *drop])
+            for command in commands:
+                done = subprocess.run(list(map(str, command)), capture_output=True, text=True)
+                if done.returncode != 0:
+                    raise OSError(f'{command[0]}: {done.stderr.strip()}')
+            settle(scratch / DATABASE, database)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    link = CACHE / f'{NAME}.db'
+    if not link.exists():
+        link.unlink(missing_ok=True)
+        link.symlink_to(DATABASE)
+    return keep
+
+
+def tell_pacman():
+    """Give pacman the new database, without asking it to refresh every other.
+
+    pacman copies a file:// repository's database byte for byte, so this is what
+    `pacman -Sy` would do for this one repository. pacman's own lock keeps the
+    two apart. It is waited for and never broken.
+    """
+    source, target = CACHE / DATABASE, PACMAN / 'sync' / f'{NAME}.db'
+    if target.exists() and target.read_bytes() == source.read_bytes():
+        return
+    lock, deadline = PACMAN / 'db.lck', time.monotonic() + PATIENCE
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o000))
+            break
+        except FileExistsError:
+            if time.monotonic() > deadline:
+                raise OSError(f'{lock} is still held; is pacman running?') from None
+            time.sleep(0.5)
+    try:
+        partial = target.with_name(f'.{target.name}.part')
+        shutil.copyfile(source, partial)
+        settle(partial, target)
+    finally:
+        lock.unlink()
+
+
+def prune(keep):
+    wanted = set(keep.values())
+    for path in CACHE.glob('*.pkg.tar.zst'):
+        if path.name not in wanted:
+            path.unlink()
+    for path in CACHE.glob('*.pkg.tar.zst.sig'):
+        if path.name.removesuffix('.sig') not in wanted:
+            path.unlink()
+
+
+# -- the run ---------------------------------------------------------------
+
+def choose(sources, accepted):
+    """The source whose manifest to follow, or None to stay with the last one."""
+    stick = next((s for s in sources if s.is_stick), None)
+    # A repave with a stick takes what is on the stick, even when the network
+    # has newer, because the network is what the stick is there to spare. That
+    # holds until the first converge completes, however many runs it takes.
+    if stick and not CONVERGED.exists() and \
+            (accepted is None or accepted['built_at'] == stick.manifest['built_at']):
+        return stick
+    newest = max(sources, key=lambda s: s.manifest['built_at'], default=None)
+    if newest and accepted and newest.manifest['built_at'] < accepted['built_at']:
+        say(f'{newest.where}: older than what this machine already has; ignoring it')
+        return None
+    return newest
+
+
+def fetch(args, keys, scratch):
+    remembered = CACHE / 'wanted'
+    wanted = remembered.read_text().split() if remembered.exists() else []
+    if set(args.want) - set(wanted):
+        wanted = sorted({*wanted, *args.want})
+        partial = CACHE / 'wanted.part'
+        partial.write_text('\n'.join(wanted) + '\n')
+        settle(partial, remembered)
+    for leftover in CACHE.glob('*.part'):
+        leftover.unlink()
+
+    kept = CACHE / 'manifest.asc'
+    accepted = None
+    if kept.exists() and keys.verify('--output', scratch / 'kept.json', kept):
+        accepted = read_manifest(scratch / 'kept.json', kept)
+    sources = open_sources(args, keys, scratch)
+    chosen = choose(sources, accepted)
+    if chosen:
+        manifest = chosen.manifest
+        partial = CACHE / 'manifest.asc.part'
+        partial.write_bytes(chosen.signed)
+        settle(partial, kept)
+    else:
+        manifest = accepted or {'packages': {}}
+    packages = manifest['packages']
+
+    stick = next((s for s in sources if s.is_stick), None)
+    here = on_disk()
+    for name in wanted:
+        if name not in packages:
+            say(f'{name}: the fleet does not have it' if manifest.get('built_at')
+                else f'{name}: no source could be reached')
+        elif not obtain(packages[name], sources, keys) and name not in here and stick:
+            older = stick.manifest['packages'].get(name)
+            if older:
+                obtain(older, [stick], keys)
+    stop_before('database')
+
+    try:
+        keep = rebuild(packages)
+        stop_before('sync')
+        tell_pacman()
+        prune(keep)
+    except OSError as failure:
+        say(failure)
+    offered = listed(PACMAN / 'sync' / f'{NAME}.db')
+    missing = [name for name in wanted
+               if name not in packages or offered.get(name) != packages[name]['filename']]
+    if chosen:
+        # Something neither published nor installed was a name gatherd has since
+        # dropped. Say so once, and stop asking.
+        installed = {path.name.rsplit('-', 2)[0] for path in (PACMAN / 'local').iterdir()}
+        gone = [name for name in missing if name not in packages and
+                name not in args.want and name not in installed]
+        if gone:
+            remembered.write_text('\n'.join(n for n in wanted if n not in gone) + '\n')
+    print(*missing, sep='\n', end='\n' if missing else '')
+    return 3 if missing else 0
+
+
+def open_sources(args, keys, scratch):
+    places = [Path(args.stick) / 'fleet'] if args.stick else []
+    if SOURCES.exists():
+        places += [line.strip().rstrip('/') for line in SOURCES.read_text().splitlines()
+                   if line.strip() and not line.startswith('#')]
+    found = []
+    for place in places:
+        source = Source(place, keys, scratch)
+        if source.manifest:
+            found.append(source)
+            if args.check:
+                break
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--stick')
+    parser.add_argument('--check', action='store_true')
+    parser.add_argument('--want', nargs='*', default=[])
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='gatherd-fleet.') as scratch:
+        scratch = Path(scratch)
+        keys = Keys(scratch)
+        if args.check:
+            for source in open_sources(args, keys, scratch):
+                print(source.where, source.manifest['built_at'])
+                return 0
+            return 3
+        if not CACHE.is_dir():
+            raise CannotRun(f'{CACHE} does not exist; has CORE converged?')
+        with open(LOCK, 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return fetch(args, keys, scratch)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (CannotRun, OSError) as failure:
+        say(failure)
+        sys.exit(1)

@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Tests for the measuring callback, on a real playbook in a cgroup of its own,
+and for gatherd-measure-converge on a captured journal.
+
+Usage: tests/measure-converge
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+passed = failed = 0
+
+
+def check(what, ok, detail=''):
+    global passed, failed
+    passed, failed = passed + bool(ok), failed + (not ok)
+    print('ok  ' if ok else 'FAIL', what, '' if ok else str(detail)[-1500:])
+
+
+work = tempfile.TemporaryDirectory(dir=Path.home() / '.cache')
+at = Path(work.name)
+(at / 'play.yml').write_text('''
+- name: The play
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Sleep
+      ansible.builtin.command: sleep 2
+    - name: Think
+      ansible.builtin.command:
+        argv: [python3, "%(at)s/think.py"]
+    - name: Remember
+      ansible.builtin.command:
+        argv: [python3, "%(at)s/remember.py"]
+    - name: Write
+      ansible.builtin.command: dd if=/dev/urandom of=out bs=1M count=40 conv=fsync
+      args:
+        chdir: "%(at)s"
+''' % {'at': at})
+(at / 'remember.py').write_text('import time\nx = b"x" * 300_000_000\ntime.sleep(1)\n')
+(at / 'think.py').write_text('import time\nend = time.process_time() + 2\nwhile time.process_time() < end:\n    pass\n')
+env = {**os.environ, 'MEASURE_CONVERGE': str(at / 'tasks.json'), 'ANSIBLE_LOCALHOST_WARNING': 'false',
+       'ANSIBLE_CALLBACK_PLUGINS': str(REPO / 'tests/lib/callbacks'), 'ANSIBLE_CALLBACKS_ENABLED': 'measure_converge'}
+done = subprocess.run(['systemd-run', '--user', '--scope', '-q', '-p', 'CPUAccounting=yes', '-p', 'MemoryAccounting=yes',
+                       '-p', 'IOAccounting=yes', 'ansible-playbook', '-i', 'localhost,', str(at / 'play.yml')],
+                      capture_output=True, text=True, env=env, cwd=at)
+rows = [json.loads(line) for line in (at / 'tasks.json').read_text().splitlines()] if (at / 'tasks.json').exists() else []
+by = {row.get('task'): row for row in rows}
+check('every task has a line, and the play a total', [r.get('task') for r in rows] == ['Sleep', 'Think', 'Remember', 'Write', None], done.stdout + done.stderr)
+if len(rows) == 5:
+    check('sleeping costs time and not CPU', by['Sleep']['seconds'] >= 2 and by['Sleep']['cpu_seconds'] < 1.9, by['Sleep'])
+    check('thinking costs CPU', by['Think']['cpu_seconds'] >= 2, by['Think'])
+    check('memory belongs to the task that used it', by['Remember']['memory_peak'] > 300e6 > by['Write']['memory_peak'], rows)
+    # Only a system service is sure to have the io controller; tests/vm-converge
+    # runs this as one.
+    if 'io' in Path('/sys/fs/cgroup/user.slice/cgroup.subtree_control').read_text().split() and by['Write']['written_bytes']:
+        check('so does writing', by['Write']['written_bytes'] > 35e6 > by['Think']['written_bytes'], rows)
+    check('the total is the sum', abs(sum(r['cpu_seconds'] for r in rows[:4]) - rows[4]['cpu_seconds']) < 1.5, rows)
+    check('and its peak the highest', rows[4]['memory_peak'] == by['Remember']['memory_peak'], rows)
+
+journal = at / 'journal.txt'
+journal.write_text('''old task --------- 99.00s
+gatherd-async.service: Consumed 9min CPU time over 9min wall clock time, 1G memory peak.
+fleet : Install fleet packages --------- 120.50s
+desktop : Quick one --------- 0.50s
+gatherd-async.service: Consumed 5min 1.2s CPU time over 6min 2s wall clock time, 3G memory peak.
+''')
+done = subprocess.run([REPO / 'scripts/gatherd-measure-converge', journal], capture_output=True, text=True)
+check('the last REST run is reported', 'REST: 5min 1.2s CPU time over 6min 2s' in done.stdout, done.stdout + done.stderr)
+check('with its slowest tasks and not an older run\'s', '120.5s  fleet : Install fleet packages' in done.stdout and 'old task' not in done.stdout, done.stdout)
+check('a run that is no longer in the journal is said to be missing', 'CORE: no finished run' in done.stdout, done.stdout)
+print(f'\n{passed} passed, {failed} failed')
+sys.exit(failed != 0)

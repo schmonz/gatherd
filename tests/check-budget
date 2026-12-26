@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Tests for tests/lib/check-budget.
+
+Usage: tests/check-budget
+"""
+import copy
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+passed = failed = 0
+BUDGET = {'units': {'core': {'cpu_seconds': 100, 'memory_peak': 200 << 20},
+                    'rest': {'cpu_seconds': 300, 'rx_bytes': 10 ** 9}},
+          'task_cpu_seconds': 60, 'excused': {'Install packages': 'one big transaction'}}
+
+
+def task(name, cpu, **more):
+    return {'task': name, 'file': f'roles/x/{name}.yml', 'play': 'p', 'seconds': cpu, 'cpu_seconds': cpu,
+            'memory_peak': 1, 'rx_bytes': 0, 'written_bytes': 0, **more}
+
+
+GOOD = {'units': {'core': {'tasks': [task('a', 5)], 'total': {'cpu_seconds': 5, 'memory_peak': 1 << 20}},
+                  'rest': {'tasks': [task('Install packages', 90), task('b', 10)],
+                           'total': {'cpu_seconds': 100, 'rx_bytes': 5 * 10 ** 8}}}}
+
+
+def check(what, want, measured, *says, budget=BUDGET):
+    global passed, failed
+    with tempfile.TemporaryDirectory() as work:
+        files = Path(work, 'm'), Path(work, 'b')
+        files[0].write_text(json.dumps(measured) if measured is not None else '{')
+        files[1].write_text(json.dumps(budget))
+        done = subprocess.run([HERE / 'lib/check-budget', *files], capture_output=True, text=True)
+    ok = done.returncode == want and all(word in done.stdout for word in says)
+    passed, failed = passed + ok, failed + (not ok)
+    print('ok  ' if ok else 'FAIL', what, '' if ok else (done.returncode, done.stdout, done.stderr))
+
+
+def altered(change):
+    measured = copy.deepcopy(GOOD)
+    change(measured['units'])
+    return measured
+
+
+check('within every limit, with an excused task over its own', 0, GOOD)
+check('a total over its limit fails, naming what made it', 1,
+      altered(lambda u: u['rest']['total'].update(cpu_seconds=301)), '301s of CPU', 'Install packages')
+check('one heavy task fails though the totals are fine', 1,
+      altered(lambda u: u['rest']['tasks'].append(task('cargo build', 61))), '"cargo build" (roles/x/cargo build.yml)', '61s')
+check('memory too', 1, altered(lambda u: u['core']['total'].update(memory_peak=300 << 20)), '300 MB of memory')
+check('a unit that was not measured fails', 1, altered(lambda u: u.pop('core')), 'core: was not measured')
+check('so does one with no tasks', 1, altered(lambda u: u['core'].update(tasks=[])), 'core: was not measured')
+check('and a figure that is missing', 1, altered(lambda u: u['rest']['total'].pop('rx_bytes')), 'rx_bytes was not measured')
+check('an excuse for a task that is gone fails', 1, GOOD, 'no task is called "Old one"',
+      budget={**BUDGET, 'excused': {**BUDGET['excused'], 'Old one': 'x'}})
+check('a file that is not JSON cannot be checked', 2, None)
+print(f'\n{passed} passed, {failed} failed')
+sys.exit(failed != 0)

@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Fail if a measured converge went over its budget.
+
+Usage: check-budget <converge.json> <budget.json>
+       exit 0 within it, 1 over it or not measured, 2 if it could not be run
+
+The totals catch many small additions. The limit on any one task is what catches
+a new compile, which can hide inside a total that has room.
+"""
+import json
+import sys
+from pathlib import Path
+
+UNITS = {'cpu_seconds': (1, 's of CPU'), 'memory_peak': (1 << 20, ' MB of memory'),
+         'rx_bytes': (10 ** 6, ' MB downloaded'), 'written_bytes': (10 ** 6, ' MB written')}
+
+
+def shown(measure, value):
+    scale, unit = UNITS[measure]
+    return f'{value / scale:.0f}{unit}'
+
+
+def check(measured, budget):
+    problems = []
+    tasks = [dict(task, unit=unit) for unit, part in measured['units'].items() for task in part['tasks']]
+    for unit, limits in budget['units'].items():
+        part = measured['units'].get(unit)
+        if not part or not part['tasks']:
+            problems.append(f'{unit}: was not measured')
+            continue
+        for measure, limit in limits.items():
+            value = part['total'].get(measure)
+            if value is None:
+                problems.append(f'{unit}: {measure} was not measured')
+            elif value > limit:
+                worst = sorted(part['tasks'], key=lambda t: -t[measure])[:3]
+                problems.append(
+                    f'{unit}: {shown(measure, value)}, over the limit of {shown(measure, limit)}. Most of it:'
+                    + ''.join(f'\n      {shown(measure, t[measure])}  {t["task"]}' for t in worst))
+    limit, excused = budget['task_cpu_seconds'], budget['excused']
+    for task in tasks:
+        if task['cpu_seconds'] > limit and task['task'] not in excused:
+            problems.append(f'{task["unit"]}: "{task["task"]}" ({task["file"]}) took '
+                            f'{task["cpu_seconds"]:.0f}s of CPU; no task may take over {limit}')
+    names = {task['task'] for task in tasks}
+    problems += [f'excused: no task is called "{name}" any more' for name in excused if name not in names]
+    return problems
+
+
+def main():
+    if len(sys.argv) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        problems = check(*(json.loads(Path(arg).read_text()) for arg in sys.argv[1:]))
+    except (OSError, ValueError, KeyError, TypeError) as failure:
+        print(f'check-budget: {failure!r}', file=sys.stderr)
+        return 2
+    if problems:
+        print('Over budget. gatherd is for small old machines; see "Converge budget" in CLAUDE.md.\n')
+        for problem in problems:
+            print(f'  {problem}')
+        return 1
+    print('Within budget.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

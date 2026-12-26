@@ -62,6 +62,19 @@
   changed_when: true
   when: "':10l:' not in _fleet_key.stdout"
 
+# It is not overwritten below, so one that was written wrong would stay wrong.
+- name: Check for fleet servers run together into one line
+  ansible.builtin.command: grep -qF '\n' /etc/gatherd/fleet-sources
+  register: _fleet_sources_joined
+  changed_when: false
+  failed_when: false
+
+- name: Remove a list of fleet servers run together into one line
+  ansible.builtin.file:
+    path: /etc/gatherd/fleet-sources
+    state: absent
+  when: _fleet_sources_joined.rc == 0
+
 - name: List where fleet packages are fetched from
   ansible.builtin.copy:
     dest: /etc/gatherd/fleet-sources
@@ -69,7 +82,9 @@
     force: false
     content: |
       # Where gatherd-fetch-fleet looks for packages, in order.
-      {{ fleet_sources | join('\n') }}
+      {% for source in fleet_sources %}
+      {{ source }}
+      {% endfor %}
     mode: '0644'
 
 - name: Register the fleet repository with pacman

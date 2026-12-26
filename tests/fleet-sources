@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Tests for the list of fleet servers that CORE writes: the tasks themselves, run
+by Ansible against a scratch file. The VM scenarios write a list of their own.
+
+Usage: tests/fleet-sources
+"""
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+TASKS = REPO / 'roles/system/tasks/fleet_repo.yml'
+REAL = '/etc/gatherd/fleet-sources'
+passed = failed = 0
+work = tempfile.TemporaryDirectory()
+sources = Path(work.name) / 'fleet-sources'
+expected = yaml.safe_load((REPO / 'group_vars/all/main.yml').read_text())['fleet_sources']
+
+
+def check(what, ok, detail=''):
+    global passed, failed
+    passed, failed = passed + bool(ok), failed + (not ok)
+    print('ok  ' if ok else 'FAIL', what, '' if ok else str(detail)[-900:])
+
+
+tasks = [task for task in yaml.safe_load(TASKS.read_text()) if REAL in str(task)]
+play = Path(work.name) / 'play.yml'
+play.write_text(yaml.safe_dump([{
+    'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
+    'vars_files': [str(REPO / 'group_vars/all/main.yml')], 'tasks': tasks}]).replace(REAL, str(sources)))
+
+
+def converge():
+    done = subprocess.run(['ansible-playbook', '-i', 'localhost,', str(play)], capture_output=True, text=True)
+    return done.stdout + done.stderr if done.returncode or 'changed=0' not in done.stdout else ''
+
+
+def servers():
+    return [line for line in sources.read_text().splitlines() if not line.startswith('#')]
+
+
+converge()
+check('a new machine lists each server on its own line', servers() == expected, sources.read_text())
+check('a second converge changes nothing', not converge())
+sources.write_text('# comment\n' + '\\n'.join(expected) + '\n')
+converge()
+check('servers run together into one line are put right', servers() == expected, sources.read_text())
+sources.write_text('http://elsewhere:1\n')
+check('a list written by hand is left alone', not converge() and servers() == ['http://elsewhere:1'], sources.read_text())
+print(f'\n{passed} passed, {failed} failed')
+sys.exit(failed != 0)

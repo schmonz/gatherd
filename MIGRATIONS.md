@@ -42,6 +42,12 @@ unexpected path) exits nonzero, which is the answer that licenses deletion.
 
 ## Unmeasured
 
+- roles/system/tasks/fleet_repo.yml:72 — Remove a list of fleet servers run together into one line
+  shape: state: absent
+  thing: /etc/gatherd/fleet-sources with a literal \n between its servers, as written until 2026-12-26
+  check: grep -qF '\n' /etc/gatherd/fleet-sources
+  fresh-install expectation: absent (pure migration)
+  measured: 2026-12-26 present on a converged machine (calibrated); fresh install not yet measured
 - roles/fleet/tasks/retire_aur_repo.yml:9 — Unregister the old local AUR repository
   shape: state: absent
   thing: the [gatherd-aur] block in /etc/pacman.conf, replaced by [gatherd-fleet]

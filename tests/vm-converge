@@ -244,6 +244,7 @@ scenario_core_offline() { # CORE alone, with no network at all
     assert "CORE converges" core
     assert "the fleet repo is registered, and trusts only signed packages" in_vm \
         "pacman-conf --repo gatherd-fleet | sort | tr -d \"\\n \" | grep -qx Server=file:///var/cache/gatherd-fleetSigLevel=DatabaseOptionalSigLevel=DatabaseTrustedOnlySigLevel=PackageRequiredSigLevel=PackageTrustedOnlyUsage=All"
+    assert "it knows each server to fetch from" in_vm '[ "$(grep -cE "^http://[a-z.-]+:8737$" /etc/gatherd/fleet-sources)" = 2 ]'
     assert "its key is trusted" in_vm \
         'gpg --homedir /etc/pacman.d/gnupg --batch --list-sigs --with-colons gatherd | grep -q :10l:'
     assert "pacman still works" in_vm 'pacman -Sp --print-format %n bash >/dev/null'

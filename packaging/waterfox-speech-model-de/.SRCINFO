@@ -7,8 +7,11 @@ pkgbase = waterfox-speech-model-de
 	license = Apache-2.0
 	makedepends = waterfox-bin
 	noextract = speech_recognition_polyfill-1.7.0.xpi
+	noextract = vosk-model-small-de-0.15.tar.gz
 	options = !strip
 	source = speech_recognition_polyfill-1.7.0.xpi::https://addons.mozilla.org/firefox/downloads/file/4889826/speech_recognition_polyfill-1.7.0.xpi
+	source = https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-de-0.15.tar.gz
 	sha256sums = 7ded10f85941d48a565bf55e3927b1ee87ff91fc85363e7f68fb0e0b89792417
+	sha256sums = dc500ec4e8176b68ab12037ce6b19de6ce8c23f916d90b6be86f7b22633dd430
 
 pkgname = waterfox-speech-model-de

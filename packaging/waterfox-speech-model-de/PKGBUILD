@@ -23,18 +23,14 @@ license=('Apache-2.0')
 makedepends=('waterfox-bin')
 options=('!strip')
 _id=795e3fdb-aaed-494a-91d7-695ef4586262
-source=("speech_recognition_polyfill-$_addon.xpi::https://addons.mozilla.org/firefox/downloads/file/4889826/speech_recognition_polyfill-$_addon.xpi")
-sha256sums=('7ded10f85941d48a565bf55e3927b1ee87ff91fc85363e7f68fb0e0b89792417')
-noextract=("speech_recognition_polyfill-$_addon.xpi")
-
-# The add-on fetches the model itself, so makepkg's checksums do not cover it. These
-# are the big files as the browser stored them, the same in two profiles four months
-# apart.
-_model_sum=d680a8a2c37e9cda5f9b1fd3edc8481904a0ff3fb650c3573a66dfab9c4af5f1
-
-_sum() {
-    (cd "$1/storage/default/moz-extension+++$_id/idb/"*.files && sha256sum [0-9]*) | sha256sum | cut -d' ' -f1
-}
+# The model is here only for its checksum. The add-on downloads its own copy, from the
+# same address and moments later, and what the browser stores differs every time. So
+# this is what notices if upstream ever serves something else.
+source=("speech_recognition_polyfill-$_addon.xpi::https://addons.mozilla.org/firefox/downloads/file/4889826/speech_recognition_polyfill-$_addon.xpi"
+        "https://ccoreilly.github.io/vosk-browser/models/$_model.tar.gz")
+sha256sums=('7ded10f85941d48a565bf55e3927b1ee87ff91fc85363e7f68fb0e0b89792417'
+            'dc500ec4e8176b68ab12037ce6b19de6ce8c23f916d90b6be86f7b22633dd430')
+noextract=("speech_recognition_polyfill-$_addon.xpi" "$_model.tar.gz")
 
 # Start Waterfox on a profile until its log has a line matching $2.
 _run_until() {
@@ -79,7 +75,6 @@ build() {
 
 # What matters is that the copy works, so try it as a machine will use it.
 check() {
-    [ "$(_sum "$srcdir/first")" = "$_model_sum" ]
     _profile "$srcdir/second"
     mkdir -p "$srcdir/second/storage/default"
     _copy "$srcdir/second/storage/default"

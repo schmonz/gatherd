@@ -30,10 +30,15 @@
 # a compiler, is for a human to keep or remove.
 - name: Let go of the dependencies gatherd used to declare
   ansible.builtin.shell: |
+    set -o pipefail
+    # Not grep -q: it stops reading early, pacman dies of that, and pipefail
+    # would turn a match into a failure.
     for p in $(pacman -Qeq); do
       case " {{ formerly_declared | join(' ') }} " in *" $p "*) ;; *) continue ;; esac
-      LC_ALL=C pacman -Qi "$p" | grep -q '^Required By *: None$' || echo "$p"
+      LC_ALL=C pacman -Qi "$p" | grep '^Required By *: None$' >/dev/null || echo "$p"
     done | xargs -r pacman -D --asdeps
+  args:
+    executable: /bin/bash
   register: _let_go
   changed_when: _let_go.stdout != ''
   vars:

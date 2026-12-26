@@ -12,7 +12,11 @@
 # the eventual Artix port cheap: a runit/s6/OpenRC run script only has to exec
 # this; nothing below depends on systemd.
 #
-# Usage: gatherd-await-and-run [--needs-vault] <sentinel> <playbook>
+# Usage: gatherd-await-and-run [--needs-vault] [--needs-network] <sentinel> <playbook>
+#
+# --needs-network waits for the real internet, but only when there is a play to
+# run, and only for ten minutes: behind a portal nobody clears, the session must
+# still come up, and gatherd-retry-rest takes over from there.
 #
 # --needs-vault is passed by exactly the units whose playbook declares
 # `vars_files: vault/vault.yml`. It used to be unconditional, which made the REST
@@ -23,9 +27,14 @@
 set -eu
 
 needs_vault=no
-case "${1:-}" in
---needs-vault) needs_vault=yes; shift ;;
-esac
+needs_network=no
+while :; do
+    case "${1:-}" in
+    --needs-vault) needs_vault=yes; shift ;;
+    --needs-network) needs_network=yes; shift ;;
+    *) break ;;
+    esac
+done
 
 sentinel="$1"
 playbook="$2"
@@ -113,6 +122,19 @@ fi
 if [ "$needs_run_rc" -eq 1 ]; then
     mark_finished
     exit 0
+fi
+
+if [ "$needs_network" = yes ]; then
+    patience=${GATHERD_ONLINE_PATIENCE:-600}
+    started=$(date +%s)
+    until "$gatherd_home/scripts/gatherd-online"; do
+        if [ "$(($(date +%s) - started))" -ge "$patience" ]; then
+            echo "gatherd: no internet after ${patience}s; it will be tried again when there is" >&2
+            mark_finished
+            exit 1
+        fi
+        sleep 2
+    done
 fi
 
 # ansible resolves ansible.cfg from the working directory.

@@ -23,10 +23,9 @@ used 40m of CPU, peaked at 6.1G of memory and touched swap. That includes
 current costs the same again on every upgrade, and today nothing pays it
 (same spec, §1 second paragraph).
 
-**In progress:** pet-power-plant builds and signs every AUR and vendored package
-nightly (`plans/2026-12-25-fleet-builder.md`). Nothing installs from it yet, so
-no small machine is any faster. Next is delivery: step 2 in §8 of the fleet spec,
-which needs its own plan.
+**In progress:** no machine builds an AUR or vendored package any more
+(`plans/2026-12-25-fleet-delivery.md`). Next: `plans/2026-12-25-fleet-stick.md`,
+then `plans/2026-12-25-converge-budget.md` for what is still heavy.
 
 **Open question:** the fleet repo answers the AUR-build part only. Still
 needed:
@@ -120,46 +119,6 @@ replaces the current "iCloud syncs on unlock" verify step.
   `plans/2026-06-29-arch-bootstrap-migration.md` (§Future).
 
 ## Backlog (uncategorized)
-
-- **`update_cache: true` at 18 AUR install sites is a partial-upgrade shape.**
-  `pacman` only sees a repo through its synced database copy, and `aur sync`
-  has just changed the local one — so each install needs a refresh to see what
-  was built. But `pacman -Sy` refreshes *every* repo (there is no per-repo
-  refresh), and gatherd never runs a full `-Syu` anywhere. So each site opens a
-  window where one dependency can upgrade in isolation against an otherwise
-  older system. Already one refresh per group rather than per package, so there
-  is no redundancy to trim.
-  - **Option A — one `-Syu` during REST.** Then the refreshes are harmless
-    because the system is consistent. Changes gatherd's policy: it currently
-    never upgrades, leaving that to `arch-update`. Converges get slower and
-    occasionally surprising.
-  - **Option B — install by file path** (`pacman -U /var/cache/gatherd-aur/…`)
-    instead of by name, removing all 18 refreshes. But it spreads the "exactly
-    one artifact" fragility (fixed in `00abf46` for the two builds then
-    installed by path, aurutils and nowayprompt; only aurutils still is)
-    across 18 more sites, and redesigns the install path.
-  - Low urgency for repave-oriented use: on a fresh machine everything installs
-    in one session from one db state. The risk lands on a long-lived machine
-    whose db is stale, gets refreshed mid-converge, and pulls one newer dep.
-
-- **Decide who owns `/var/cache/gatherd-aur`.** It is `target_user`-writable
-  with `SigLevel = Optional TrustAll`, and root runs `pacman -S` out of it at
-  every AUR install. Anything running as the user can drop a higher-versioned
-  package for a name gatherd installs and have its `install` scriptlet run as
-  root at the next converge. Compared with the sudoers grant this replaced, it
-  removes an *immediate and total* escalation (`pacman -U` anything, plus a
-  forever-leak on interruption) and adds a *deferred and narrower* one.
-  - Making the repo root-owned is possible: `aur build --root` separates where
-    artifacts are written from the repo pacman reads (`aur-sync:491` forwards
-    it), so the user could build into a staging dir and root could move
-    artifacts in and run `repo-add`.
-  - The catch: if staging is cleared each run, `aur sync`'s already-built check
-    consults staging, finds it empty, and rebuilds all ~32 AUR packages every
-    converge. Keeping staging populated just moves the poisonable store one
-    directory over.
-  - Irreducible either way: root installs a package the user built, and cannot
-    tell a legitimate build from a crafted one. True of every AUR workflow,
-    yay included.
 
 - **git's username prompt is masked like a password.** `askpass.log` recorded
   `Username for 'https://github.com':` reaching `gatherd-askpass` on 2026-08-05,
@@ -276,14 +235,6 @@ replaces the current "iCloud syncs on unlock" verify step.
 - Automate preparing a local package mirror on a USB stick (such as Ventoy),
   for quicker bootstrapping on terrible/absent network
   → planned: `robust-convergence` Phase 4 (offline USB cache); travel-repave SP2.
-- **Travel-repave behind a captive portal**: if repaving while on a captive-portal
-  network, is there a bootstrap problem that stops the playbooks from completing
-  (the portal not yet cleared when gatherd starts pulling packages/AUR)? Determine
-  whether it actually blocks, and either way figure out how much of what a repave
-  needs can ride along on a USB stick (ties into the package-mirror item above) to
-  speed things up and survive a hostile/absent network.
-  → planned: `robust-convergence` Phases 3–4 (REST waits for real connectivity +
-  offline cache); travel-repave SP2.
 - **Try Netsurf as the captive-portal browser**: now that Netsurf is always
   installed (lightweight fallback), see whether the captive-portal flow
   (`gatherd-prompt-captiveportal`) should open the portal in Netsurf instead of

@@ -1,0 +1,7 @@
+[Unit]
+Description=Look every minute for a reason to finish gatherd's installation
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=10s

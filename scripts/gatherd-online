@@ -1,0 +1,8 @@
+#!/bin/sh
+# Exit 0 if the internet is really there.
+#
+# A captive portal answers everything, usually with 200 and a login page or a
+# redirect to one, so any answer but the exact one means no: status 204, no body.
+# Redirects are not followed.
+url="${GATHERD_ONLINE_URL:-http://connectivitycheck.gstatic.com/generate_204}"
+[ "$(curl -s -o /dev/null --max-time 5 -w '%{http_code} %{size_download}' "$url" 2>/dev/null)" = "204 0" ]

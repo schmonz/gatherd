@@ -99,6 +99,7 @@ chmod +x "$WORK/gatherd/scripts/gatherd-assert-packages-declared"
 SENTINEL="$WORK/async-complete"
 : > "$SENTINEL"
 
+mkdir -p "$WORK/path"
 sonames() { printf '%s' "$1" > "$SONAMES_MODE"; }
 
 above() {  # above <header> <header> -- true when the first comes first
@@ -112,6 +113,8 @@ generate() {
         XDG_STATE_HOME="$WORK/state" RCLONE_CONFIG='' \
         GATHERD_ASYNC_SENTINEL="${SENTINEL_OVERRIDE:-$SENTINEL}" \
         GATHERD_TEST_SONAMES="$SONAMES_MODE" \
+        GATHERD_FLEET_ABSENT="$WORK/fleet-absent" GATHERD_FLEET_MANIFEST="$WORK/manifest" \
+        GATHERD_1PASSWORD="${ONEPASSWORD:-sh}" PATH="$WORK/path:$PATH" \
         GATHERD_TEST_STRAYS="${STRAYS_MODE:-clean}" sh "$NOTES" >/dev/null 2>&1
 }
 
@@ -693,6 +696,31 @@ cp "$OUT" "$WORK/before"
 export GIT_AUTHOR_DATE=not-a-date; generate_wifi; unset GIT_AUTHOR_DATE
 generate_wifi
 assert "a failed upgrade run leaves nothing to duplicate (found $(count '# Verify'))" test "$(count '# Verify')" -eq 1
+
+# The fleet: what is missing, how old the newest is, and what to sign in to first.
+rm -f "$OUT"; generate
+refute "nothing missing, nothing said" grep -q '^# Fleet packages$' "$OUT"
+printf '1password\nzoom\n' > "$WORK/fleet-absent"
+rm -f "$OUT"; generate
+assert "missing packages are named" flows 'could not be reached: 1password zoom.'
+assert "with the way out for one that cannot wait" flows 'gatherd-build-locally'
+: > "$WORK/fleet-absent"; generate
+refute "and the note goes when they arrive" grep -q '^# Fleet packages$' "$OUT"
+printf ' "built_at": "%s",\n' "$(date -d '2 days ago' +%FT03:00:00Z)" > "$WORK/manifest"
+rm -f "$OUT"; generate
+refute "a recent build needs no comment" flows 'The newest packages from'
+printf ' "built_at": "2026-01-02T03:00:00Z",\n' > "$WORK/manifest"
+rm -f "$OUT"; generate
+assert "an old one does" flows 'The newest packages from pet-power-plant are from 2026-01-02.'
+rm "$WORK/manifest"
+
+printf '#!/bin/sh\nexit 1\n' > "$WORK/path/tailscale"; chmod +x "$WORK/path/tailscale"
+rm -f "$OUT"; generate
+assert "normally 1Password comes before Tailscale" above 1Password Tailscale
+rm -f "$OUT"; ONEPASSWORD=no-such-program; generate; ONEPASSWORD=
+assert "without it, Tailscale comes first" above Tailscale 1Password
+assert "and says to type the password" flows 'typing the password'
+rm "$WORK/path/tailscale"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

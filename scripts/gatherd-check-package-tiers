@@ -24,7 +24,7 @@ TIER_VAR = re.compile(r'^\{\{\s*(\w*_packages)\s*\}\}$')
 # Deliberately inline, with the reason each is not a cache-stick concern.
 ALLOWED = {
     'base-devel': 'build prerequisite, not a package set',
-    'firefox': 'removal, not an install',
+    'firefox': 'removal, not an install (postinstall brings it, for the first hours)',
     'claude-desktop-bin': 'removal, not an install (superseded by claude-desktop)',
     'polkit-gnome': 'removal, not an install',
     'slack-electron': 'removal, not an install (superseded by slack-desktop)',

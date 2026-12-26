@@ -1,6 +1,15 @@
 ---
 # Set up the fleet packages that need it, each only if it arrived.
 
+# postinstall puts Firefox on a new machine, because every browser gatherd
+# prefers comes from the fleet, and away from home getting to the fleet can take
+# one: to clear a captive portal, and to sign in to Tailscale.
+- name: Remove firefox
+  community.general.pacman:
+    name: firefox
+    state: absent
+  when: "'helium-browser-bin' not in fleet_absent"
+
 - name: Enable and start autofs
   ansible.builtin.systemd:
     name: autofs

@@ -51,6 +51,8 @@ DECLARED_ELSEWHERE = {
     # gatherd's own ansible install as base is what certified
     # python-cryptography.
     'ansible': 'postinstall',
+    # For a new machine's first hours, until REST swaps it for Helium.
+    'firefox': 'postinstall',
 }
 
 # Chosen by the installer from the hardware, so the base manifest -- measured on

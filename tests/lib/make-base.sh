@@ -27,7 +27,8 @@ sed -i 's/^SigLevel = Never$/SigLevel = PackageRequired/' /etc/pacman.conf
 grep -vE '^(#|$)' /root/manifest > /root/want
 # shellcheck disable=SC2046
 yes | pacman -S --needed --ask 4 --overwrite '/usr/share/libalpm/*' $(cat /root/want)
-pacman -S --noconfirm --needed ansible git rate-mirrors
+# As postinstall does.
+pacman -S --noconfirm --needed ansible git rate-mirrors firefox
 
 # The cloud image's own user would be found as gatherd's target user.
 for user in builder arch; do

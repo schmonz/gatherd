@@ -1,0 +1,12 @@
+[Unit]
+Description=Fetch new versions of gatherd's fleet packages
+After=network-online.target nss-lookup.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/gatherd/scripts/gatherd-fetch-fleet
+# 3: some are not to be had right now. Away from home, that is every day.
+SuccessExitStatus=3
+Nice=10
+IOSchedulingClass=idle

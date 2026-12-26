@@ -480,12 +480,12 @@ unexpected path) exits nonzero, which is the answer that licenses deletion.
   check: test -e /etc/systemd/system/autofs.service.d/gatherd-ordering.conf
   fresh-install expectation: absent (pure migration: gatherd's own former drop-in)
   measured: 2026-09-01 absent
-- roles/system/tasks/rest.yml:2 — Remove firefox
+- roles/fleet/tasks/configure.yml:7 — Remove firefox
   shape: state: absent
-  thing: firefox package
+  thing: firefox package, which postinstall installs for a machine's first hours
   check: pacman -Qq firefox >/dev/null 2>&1
-  fresh-install expectation: absent (measured 2026-09-01: the Sway edition installs no firefox at all; the earlier 'upstream installs it' belief was wrong)
-  measured: 2026-09-01 absent
+  fresh-install expectation: present, and not a migration at all: postinstall installs it (2026-12-25), and this removes it once Helium has arrived
+  measured: 2026-09-01 absent, before postinstall installed it; not measured since
 - roles/system/tasks/rest.yml:11 — Remove polkit-gnome (replaced by our fuzzel polkit agent)
   shape: state: absent
   thing: polkit-gnome package

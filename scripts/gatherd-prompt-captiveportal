@@ -15,24 +15,31 @@
 # it exits. captive-browser's output is logged — hitting a portal is a rare,
 # hard-to-stage event, so without a log there's nothing to diagnose afterward.
 log="${XDG_CACHE_HOME:-$HOME/.cache}/captive-browser.log"
+ours="${XDG_RUNTIME_DIR:-/tmp}/gatherd-portal-firefox"
+rm -f "$ours"
 while :; do
     LC_ALL=C stdbuf -oL nmcli monitor 2>/dev/null | while IFS= read -r line; do
         case "$line" in
             *[Cc]onnectivity*[Pp]ortal*)
-                # captive-browser and the helium profile it drives are both AUR packages the
-                # REST tier installs -- and a portal is exactly what stops REST fetching them.
-                # Measured: the base image contains no browser at all, not netsurf, firefox,
-                # chromium, epiphany, falkon, qutebrowser, links, lynx, w3m or elinks, only the
-                # webkit2gtk-4.1 library. So during a first pave there is genuinely nothing to
-                # launch, and the only useful thing this watcher can do is say so rather than
-                # go quiet. libnotify and mako are both in tests/base-manifest.txt, so this
-                # reaches the screen at the first login.
+                # captive-browser and the helium it drives come from the fleet, and a
+                # portal is exactly what stops a new machine reaching that. postinstall
+                # leaves Firefox behind for this. Any plain-HTTP page will do: the portal
+                # answers in its place. The marker is so that only a Firefox opened here
+                # is closed again.
                 command -v captive-browser >/dev/null 2>&1 || {
-                    printf '\n===== portal detected %s; captive-browser not installed yet =====\n' \
+                    if command -v firefox >/dev/null 2>&1; then
+                        [ -e "$ours" ] && continue
+                        printf '\n===== portal detected %s; launching firefox =====\n' \
+                            "$(date '+%F %T')" >>"$log"
+                        : > "$ours"
+                        firefox --new-window http://ping.archlinux.org/nm-check.txt >>"$log" 2>&1 &
+                        continue
+                    fi
+                    printf '\n===== portal detected %s; no browser installed yet =====\n' \
                         "$(date '+%F %T')" >>"$log"
                     notify-send --urgency=critical --icon=dialog-warning --expire-time=300000 \
                         "Captive portal" \
-                        "This network needs a sign-in, and captive-browser is not installed yet. Clear the portal from another device, or connect to a different network -- setup cannot download anything until you do."
+                        "This network needs a sign-in, and no browser is installed yet. Clear the portal from another device, or connect to a different network -- setup cannot download anything until you do."
                     continue
                 }
                 pgrep -x captive-browser >/dev/null || {
@@ -50,6 +57,12 @@ while :; do
                     printf '===== connectivity full %s; closing captive-browser =====\n' \
                         "$(date '+%F %T')" >>"$log"
                     swaymsg '[app_id="captive-browser"] kill' >>"$log" 2>&1
+                }
+                # Its portal window only: a sign-in to Tailscale may already be open
+                # in another.
+                [ -e "$ours" ] && {
+                    rm -f "$ours"
+                    swaymsg '[app_id="firefox" title="nm-check|Portal|[Ll]og ?in|[Ww]i-?[Ff]i"] kill' >>"$log" 2>&1
                 }
                 ;;
         esac

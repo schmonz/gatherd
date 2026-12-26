@@ -24,7 +24,7 @@ work="${XDG_CACHE_HOME:-$HOME/.cache}/gatherd/build-locally/$1"
 rm -rf "$work"
 mkdir -p "${work%/*}"
 if [ -d "$gatherd_home/packaging/$1" ]; then
-    cp -r "$gatherd_home/packaging/$1" "$work"
+    cp -R "$gatherd_home/packaging/$1" "$work"
 else
     # The AUR answers for a name it does not have with an empty repository.
     git clone --depth 1 "https://aur.archlinux.org/$1.git" "$work"

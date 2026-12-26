@@ -1,0 +1,6 @@
+[Unit]
+Description=Decide whether gatherd's background installation is worth trying again
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/gatherd/scripts/gatherd-retry-rest

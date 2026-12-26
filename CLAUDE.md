@@ -37,21 +37,27 @@ Roles carry that split as `tasks/core.yml` + `tasks/rest.yml`.
 3. **User** (`desktop` role, `tasks_from: core`) — user config via
    `become_user: target_user` using `su` (no sudo needed, runner is root)
 
-**No packages, no AUR, no downloads, no dotfiles clone** — that is the whole
+**No packages, no downloads, no dotfiles clone** — that is the whole
 point, and `scripts/gatherd-check-package-tiers` enforces the package half of it.
 Writes `/etc/gatherd/core-complete` when done; the service does not re-run after
 that. The wrapper always exits 0, so a failure here still reaches the greeter;
 real status is in `/etc/gatherd/last-run`, surfaced at login.
 
 **`site-async.yml`** — run by `gatherd-async.service` after `gatherd.service`
-completes, in the background. Five plays:
+completes, in the background, once there is a real internet. In order:
 
 1. **Detect** (same pre_tasks + `machine_facts` as `site-core.yml`)
-2. **System** (`system` role `tasks_from: rest`, plus the `hardware` role)
-3. **User** (`dotfiles`, `aur`, `claude_code` roles, plus `desktop`
-   `tasks_from: rest`)
-4. **Slow system packages** — `roles/system/tasks/slow.yml`
-5. **Slow AUR packages** — `roles/aur/tasks/slow.yml`
+2. **System**, **hardware**, user configuration and slow system packages —
+   everything that needs only the official repositories
+3. **Fleet packages** (`fleet` role) — every AUR and vendored package, fetched
+   ready-made from pet-power-plant
+4. **Fleet configuration** and **desktop** — whatever sets those up
+
+The order is load-bearing. Away from home the fleet is reached over Tailscale,
+which a human has to sign in to, so nothing that Tailscale or a login needs may
+wait for a fleet package. A missing one is not a failed task: the role lists it in
+`fleet_absent`, whatever configures it asks that first, and
+`gatherd-retry-rest` starts REST again when the network or the fleet turns up.
 
 Each REST tier runs inside its own `block`/`rescue`. A tier that fails is
 recorded (`tasks/record_tier_failure.yml`) and the run carries on into the next
@@ -124,73 +130,38 @@ nearly all of them: they are `state: absent` on files, so stale state just
 persists and `/etc/gatherd/last-run` still records `ok`. An entry becomes a
 deletion candidate only for someone already working in that file.
 
-## AUR dependencies
+## AUR and vendored packages
 
-Every AUR build runs with `PACMAN_AUTH=/bin/false`, so makepkg cannot install a
-dependency it finds missing — it dies, and takes its tier with it. Two checks
-guard that, and they are deliberately different shapes.
+**No converge builds a package.** pet-power-plant builds them all every night in a
+throwaway VM (`fleet/`), signs them, and serves them to the home network and the
+tailnet. Machines fetch what they want into `/var/cache/gatherd-fleet`, and pacman
+only ever reads that directory. `scripts/gatherd-fetch-fleet` says why it must not
+read the network itself. `scripts/gatherd-check-no-builds` keeps builds out of the
+playbooks; the kernel modules DKMS compiles are the exception.
 
-**`scripts/gatherd-assert-aur-deps`, included before every `aur sync`.** It
-resolves what the build is about to need, drops the packages being built
-alongside it, and lets `pacman -T` say which of the rest are absent. Running
-immediately before the build is the whole trick: it inspects the machine at the
-one moment that matters, so it needs no model of which tier installs what when.
-A missing dependency becomes a one-second failure naming the package, instead of
-`ERROR: 'pacman' failed to install missing dependencies` fourteen minutes into a
-build with the real culprit buried in stdout. Add the include whenever you add
-an `aur sync`, with the same `when:` the build carries — a guard that outlives
-its build fails a tier over something that was never going to run. Both halves
-of that are enforced: `gatherd-check-aur-deps` pairs every build with the guard
-in front of it and compares their conditions, so a missing guard and a
-mismatched one are each a hard failure rather than something a reviewer has to
-notice. That check exists because a reviewer had to.
+**To add one:** put it in an `aur_*_packages` var in `group_vars/all/main.yml`, or
+in a `vendored*_packages` var with its PKGBUILD under `packaging/`, below anything
+it needs, because the fleet builds straight down that file. A new var must also be
+named in `roles/fleet/tasks/main.yml`; `scripts/gatherd-check-fleet-packages` holds
+you to that. It reaches machines after the next nightly build, or at once with
+`systemctl --user start gatherd-fleet.service` on pet-power-plant.
 
-It fails open when the AUR cannot answer, and closed when the AUR answers that
-a target does not exist. An unreachable AUR is weather; a target the AUR has
-never heard of is this repo naming a package wrong, which it has done twice
-(rclone left for `[extra]`, and `captive-browser` is only a provides of
-`captive-browser-git`). Reading that as "skipping the check" would switch the
-guard off permanently and blame the network. `tests/assert-aur-deps` pins both
-directions, plus the sibling cases — a package built by the same sync is not a
-dependency to install first, even when named with a version bound or through a
-provides.
+**To configure one,** add the task to `roles/fleet/tasks/configure.yml`, with
+`when: "'<package>' not in fleet_absent"`.
 
-One thing it is stricter about than the build: `aur depends` resolves the whole
-graph, while `aur sync` skips what the local repo already has current. On a
-converged machine it therefore still insists the makedepends are installed. That
-is deliberate — a machine that cannot rebuild its own AUR packages should say so
-— but it does mean an orphan sweep can turn a green machine red, and the fix is
-to declare what it names.
+**Its dependencies need no declaring.** pacman resolves a finished package's, and
+the builder installs what makepkg asks for. The thing nobody declares is a library
+a package links against and forgets to mention, and `gatherd-assert-sonames` finds
+those in the builder before anything is published. Add the missing one to
+`rest_packages`.
 
-**`scripts/gatherd-check-aur-deps`, run before committing.** The preflight only
-fires on the machine doing the converge; this one catches the same mistake in
-the edit that causes it. The rule it enforces is DECLARED, not PRESENT: a
-dependency counts only if it is installed by an earlier pacman task, is in
-`tests/base-manifest.txt`, or was built by an earlier `aur sync`. Never because
-something else happens to pull it in — that has failed three times now. `gsl` is
-reachable via guvcview-common, but from a tier running after clight builds.
-`mailcap`, the only provider of waterfox-bin's `mime-types`, was never declared;
-github-cli happens to need it. `python-cryptography` was present only because
-ansible-core drags it in. A reachability check passes all three.
+`gatherd-build-locally <package>` is the way out when pet-power-plant cannot be
+reached and one package cannot wait. It wants a person at a terminal.
 
-The gate reads tier order out of the playbooks rather than restating it. An
-earlier version kept the sequence in a constant, which meant reordering two
-blocks in `site-async.yml` left it green while every `rest_packages` dependency
-suddenly landed too late. Anything it cannot parse — an unreadable `aur sync`,
-a build in a file no playbook reaches — is a hard failure, never a silent skip.
-Exit 2 means it could not run; only exit 1 is a violation.
-
-`tests/base-manifest.txt` is measured, not derived. `pacman -Qq` asks the wrong
-question on a converged machine, and EndeavourOS's `netinstall.yaml` is
-documentation of intent that disagrees with the installed reality both ways.
-Regenerate it with `scripts/gatherd-capture-base-manifest` from a first-boot
-`/var/log/pacman.log` — a repave, or the `tests/create-base` snapshot. It cuts
-where Ansible enters the log, bootstrap included: counting gatherd's own
-`ansible` install as base is what certified `python-cryptography`.
-
-Do not hand-transcribe a PKGBUILD's `depends` and assume you got them all. That
-is exactly what produced the bug: clight's `bash-completion`, `cmake` and
-`libconfig` were transcribed correctly, and `gsl` was simply missed.
+`tests/base-manifest.txt` is measured, not derived: EndeavourOS's
+`netinstall.yaml` is documentation of intent that disagrees with the installed
+reality both ways. Regenerate it with `scripts/gatherd-capture-base-manifest` from
+a first-boot `/var/log/pacman.log`.
 
 ## Electron
 
@@ -245,6 +216,12 @@ with no exemption list. A gate nothing exercises is a gate nobody trusts, and
 had no test at all until that rule went looking for one. Writing the test is
 always cheaper than arguing for the exemption. It runs in seconds and needs the
 network; the VM suites below are separate because they do not.
+
+`tests/vm-converge <scenario>` converges a VM with nobody watching, under a named
+condition: no network, no fleet, a captive portal, a machine from before the
+fleet. `--list` names them. It builds its own base image, needs KVM, and is meant
+to run on pet-power-plant from a clone. Run the scenarios a change could touch
+before merging it, and add one when a new condition matters.
 
 `tests/test` boots one VM from one snapshot and, historically, asserted one
 thing: that run 2 is clean. Both halves of that are narrower than they look, and

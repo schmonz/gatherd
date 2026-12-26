@@ -82,6 +82,8 @@ collapse_blanks() {
 onepassword_ssh_agent_ok() { [ -S "$HOME/.1password/agent.sock" ]; }
 
 tailscale_connected() { tailscale ip >/dev/null 2>&1; }
+# Overridable only so that a test can take it away.
+have_1password() { command -v "${GATHERD_1PASSWORD:-1password}" >/dev/null 2>&1; }
 
 # Sentinels rather than a live probe: this script runs at every login, and
 # `rclone listremotes` now shells out to op for the config password, which
@@ -169,10 +171,36 @@ section_1password() {
 }
 
 section_tailscale() {
-    set -- \
-        'Connect during this session before rebooting. Set up 1Password (including its browser extension) first — then Tailscale offers to log you in via Apple SSO and 1Password fills it correctly.'
+    if have_1password; then
+        set -- \
+            'Connect during this session before rebooting. Set up 1Password (including its browser extension) first — then Tailscale offers to log you in via Apple SSO and 1Password fills it correctly.'
+    else
+        # 1Password comes from the fleet, and away from home the way to the
+        # fleet is Tailscale. So this once, the order is the other way round.
+        set -- \
+            'Sign in now, before 1Password: `xdg-open https://login.tailscale.com/admin`, with Apple, typing the password. 1Password and the other missing packages then arrive by themselves within a few minutes.'
+    fi
     tailscale_connected && return
     h 'Tailscale'
+    for b in "$@"; do li "$b"; done
+}
+
+section_fleet() {
+    # roles/fleet/tasks/main.yml writes this list, and empties it.
+    set --
+    _absent=$(tr '\n' ' ' < "${GATHERD_FLEET_ABSENT:-/etc/gatherd/fleet-absent}" 2>/dev/null)
+    _absent=${_absent% }
+    if [ -n "$_absent" ]; then
+        set -- "$@" "Not installed yet, because pet-power-plant could not be reached: $_absent. They arrive by themselves once it can be. For one that cannot wait: \`gatherd-build-locally <package>\`."
+    fi
+    # How a builder that has quietly stopped gets noticed. The day only, so that
+    # this line does not change with every login.
+    _built=$(sed -n 's/^ *"built_at": "\([0-9-]*\)T.*/\1/p' "${GATHERD_FLEET_MANIFEST:-/var/cache/gatherd-fleet/manifest.asc}" 2>/dev/null | head -n 1)
+    if [ -n "$_built" ] && [ "$(date -d "$_built" +%s 2>/dev/null || echo 9999999999)" -lt "$(($(date +%s) - 8 * 86400))" ]; then
+        set -- "$@" "The newest packages from pet-power-plant are from $_built. If this machine has been home since, look there: \`systemctl --user status gatherd-fleet.service\`."
+    fi
+    [ "$#" -gt 0 ] || return
+    h 'Fleet packages'
     for b in "$@"; do li "$b"; done
 }
 
@@ -465,6 +493,8 @@ section_verify() {
     verify_li 'Bar meters have no `%` and sit closer together: CPU, memory, brightness, volume, battery show bare numbers; their tooltips still say `%`.'
     verify_li 'Hot corners: resting the pointer half a second in the upper right locks; in the lower right it locks and the screen goes dark, and the first mouse move lights it again. Sweeping through either does nothing. (`gatherd-hot-corners --dry-run` notifies instead.)'
     verify_li 'The fleet builder ran last night: on pet-power-plant, `cd ~/.local/share/gatherd-fleet && gpg --homedir gnupg -d repo/x86_64/manifest.asc | jq -c .built_at,.failed` prints last night and `[]`.'
+    verify_li 'Repaved away from home without a stick: Firefox opened on the portal page and for the Apple sign-in to Tailscale, and the missing packages arrived by themselves afterwards.'
+    verify_li 'On a Mac with a BCM4360, WiFi works at the first boot, with no cable.'
     verify_li 'Paseo is reachable across the fleet: from another fleet machine, `nc -vz <this machine> 6767` succeeds.'
 }
 
@@ -519,8 +549,14 @@ section_sonames
 section_strays
 section_verify
 section_vault
-section_1password
-section_tailscale
+section_fleet
+if have_1password; then
+    section_1password
+    section_tailscale
+else
+    section_tailscale
+    section_1password
+fi
 section_other_logins
 collapse_blanks
 

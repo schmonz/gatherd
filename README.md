@@ -21,7 +21,7 @@ https://raw.githubusercontent.com/schmonz/gatherd/main/postinstall
 5. On reboot, once the setup job completes, what you get is primarily [EOS Sway Community Edition](https://github.com/EndeavourOS-Community-Editions/sway)
    -- plus customizations to suit my hardware and personal taste.
 
-The Calamares `postinstall` hook installs Ansible, clones this repo, sorts mirrors by speed (`rate-mirrors`, x86 and ARM), and registers a first-boot systemd service. On first boot, `gatherd.service` runs the playbook before login; a second service installs the slow packages in the background after you're logged in. A pushed change reconverges every machine on its next reboot, so machines keep pace without hand-holding.
+The Calamares `postinstall` hook installs Ansible, clones this repo, sorts mirrors by speed (`rate-mirrors`, x86 and ARM), and registers a first-boot systemd service. On first boot, `gatherd.service` runs the playbook before login; a second service installs everything else in the background after you're logged in, and picks up again by itself if the network or the package server was missing. A pushed change reconverges every machine on its next reboot, so machines keep pace without hand-holding.
 
 ## Which hardware?
 
@@ -48,7 +48,7 @@ Everything hardware-specific is autodetected per machine (see below), so an unte
 
 ## The fleet builder
 
-Compiling and repackaging AUR software is too much for the machines gatherd is meant for. One capable machine does it for all of them: every night `fleet/build` builds each AUR and vendored package in a throwaway Arch VM, then signs and publishes the results locally. Set it up on any Linux machine with KVM by running `fleet/install`. gatherd's machines do not install from it yet.
+Compiling and repackaging AUR software is too much for the machines gatherd is meant for. One capable machine does it for all of them: every night `fleet/build` builds each AUR and vendored package in a throwaway Arch VM, then signs and publishes the results locally. gatherd's machines install from there, over the home network or Tailscale, and build nothing themselves. Set it up on any Linux machine with KVM by running `fleet/install`.
 
 ## After install
 

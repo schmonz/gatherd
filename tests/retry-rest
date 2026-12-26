@@ -1,0 +1,84 @@
+#!/bin/sh
+# Unit tests for gatherd-retry-rest: when is REST worth starting again?
+#
+# systemctl, gatherd-online and gatherd-fetch-fleet are stubbed.
+#
+# Usage: tests/retry-rest
+set -eu
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+PASS=0
+FAIL=0
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/gatherd/scripts" "$WORK/stub" "$WORK/etc" "$WORK/run"
+cp "$REPO/scripts/gatherd-retry-rest" "$WORK/gatherd/scripts/" 2>/dev/null || :
+stub() { cat > "$1"; chmod 755 "$1"; }
+stub "$WORK/gatherd/scripts/gatherd-needs-run" <<S
+#!/bin/sh
+[ ! -e "$WORK/converged" ]
+S
+stub "$WORK/gatherd/scripts/gatherd-online" <<S
+#!/bin/sh
+[ -e "$WORK/online" ]
+S
+stub "$WORK/gatherd/scripts/gatherd-fetch-fleet" <<S
+#!/bin/sh
+[ -s "$WORK/fleet" ] && cat "$WORK/fleet" || exit 3
+S
+stub "$WORK/stub/systemctl" <<S
+#!/bin/sh
+echo "\$*" >> "$WORK/calls"
+case "\$*" in "is-active"*) [ -e "$WORK/running" ] ;; esac
+S
+ok()  { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; cat "$WORK/calls"; }
+tick() {
+    : > "$WORK/calls"
+    PATH="$WORK/stub:$PATH" GATHERD_RUN_DIR="$WORK/run" GATHERD_USER_DIRS="$WORK/users" GATHERD_CORE_COMPLETE="$WORK/etc/core" \
+        sh "$WORK/gatherd/scripts/gatherd-retry-rest" "$@" || bad "it exits 0"
+}
+starts()  { if grep -q '^start.*gatherd-async' "$WORK/calls"; then ok "$1"; else bad "$1"; fi; }
+rests()   { if grep -q '^start' "$WORK/calls"; then bad "$1"; else ok "$1"; fi; }
+
+: > "$WORK/etc/core"
+tick --note                          # REST starts: offline, no fleet
+tick; rests "offline, nothing starts"
+: > "$WORK/online"
+tick; starts "the internet arrives: REST starts"
+tick --note                          # as the unit does when it starts
+tick; rests "online, but nothing else changed: not again"
+tick; rests "however often it looks"
+echo 'http://x 2030-01-01T00:00:00Z' > "$WORK/fleet"
+tick; starts "the fleet arrives: REST starts"
+tick --note
+tick; rests "once"
+echo 'http://y 2030-01-01T00:00:00Z' > "$WORK/fleet"
+tick; rests "the same packages by another road are no reason"
+echo 'http://y 2030-01-02T00:00:00Z' > "$WORK/fleet"
+tick; starts "new packages are"
+tick --note
+rm "$WORK/fleet"
+tick; rests "losing the fleet is no reason"
+echo 'http://y 2030-01-02T00:00:00Z' > "$WORK/fleet"
+tick; rests "nor is getting the same one back"
+rm "$WORK/online"
+tick; rests "nor losing the internet"
+
+: > "$WORK/online"
+touch -d '1 hour ago' "$WORK/run/retry-state"
+tick; starts "half an hour on, with the fleet there: another try"
+for _ in 1 2 3 4 5; do tick --note; done
+touch -d '1 hour ago' "$WORK/run/retry-state"
+tick; rests "but not for ever"
+echo 'http://y 2030-01-03T00:00:00Z' > "$WORK/fleet"; : > "$WORK/online"
+: > "$WORK/running"
+tick; rests "a run in progress is left alone"
+rm "$WORK/running" "$WORK/etc/core"
+tick; rests "before CORE has converged there is nothing to retry"
+: > "$WORK/etc/core"; : > "$WORK/converged"
+tick; rests "a converged machine starts nothing"
+if grep -q '^stop gatherd-retry.timer' "$WORK/calls"; then ok "and stops looking"; else bad "and stops looking"; fi
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

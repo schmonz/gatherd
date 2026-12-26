@@ -48,7 +48,13 @@
     msg: "{{ _fleet_install.stderr_lines }}"
   when: fleet_absent | length > 0
 
-- name: "Record the fleet packages that are not here"
+- name: Tell the post-setup notes
+  ansible.builtin.copy:
+    dest: /etc/gatherd/fleet-absent
+    content: "{{ (fleet_absent | join('\n') ~ '\n') if fleet_absent else '' }}"
+    mode: '0644'
+
+- name: Record the fleet packages that are not here
   ansible.builtin.set_fact:
     gatherd_failed_tiers: >-
       {{ gatherd_failed_tiers | default([])

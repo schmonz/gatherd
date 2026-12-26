@@ -1,0 +1,74 @@
+#!/bin/sh
+# Start REST again when it did not finish and something has changed since.
+#
+# Run every minute by gatherd-retry.timer, which gatherd-async.service starts
+# when it fails. REST is minutes of work on a small machine, so it is not simply
+# repeated. What makes it worth another try is the internet appearing (a portal
+# was cleared) or the fleet appearing with packages REST has not been tried with
+# (somebody signed in to Tailscale).
+#
+# With nothing new, it still gets a few more tries, half an hour apart, as long
+# as the fleet answers: on a bad network a download may have failed half way.
+#
+# Usage: gatherd-retry-rest          decide, and maybe start REST
+#        gatherd-retry-rest --note   REST is starting: record what it starts with
+set -u
+
+here=$(dirname "$0")
+run="${GATHERD_RUN_DIR:-/run/gatherd}"
+state="$run/retry-state"
+again_after="${GATHERD_RETRY_AFTER:-1800}"
+max_unchanged=5
+
+mkdir -p "$run"
+{ read -r was_online && read -r was_fleet && read -r tries; } 2>/dev/null < "$state" || {
+    was_online=no was_fleet=none tries=0
+}
+
+look() { # what is there now
+    online=no fleet=none
+    if "$here/gatherd-online"; then online=yes; fi
+    # The date and not the source: the same packages over Tailscale instead of
+    # the home network are the same packages.
+    if [ "$online" = yes ] && found=$("$here/gatherd-fetch-fleet" --check 2>/dev/null); then
+        fleet=${found##* }
+    fi
+    changed=no
+    if [ "$online" = yes ] && [ "$was_online" = no ]; then changed=yes; fi
+    if [ "$fleet" != none ] && [ "$fleet" != "$was_fleet" ]; then changed=yes; fi
+}
+
+if [ "${1:-}" = --note ]; then
+    look
+    if [ "$changed" = yes ]; then tries=0; fi
+    if [ "$fleet" = none ]; then fleet=$was_fleet; fi
+    printf '%s\n%s\n%s\n' "$online" "$fleet" "$((tries + 1))" > "$state"
+    exit 0
+fi
+
+"$here/gatherd-needs-run" "${GATHERD_ASYNC_SENTINEL:-/etc/gatherd/async-complete}"
+if [ "$?" -eq 1 ]; then
+    systemctl stop gatherd-retry.timer
+    # Session helpers start once, at login, so the ones whose packages have only
+    # now arrived need another.
+    for bus in "${GATHERD_USER_DIRS:-/run/user}"/[1-9]*/bus; do
+        [ -S "$bus" ] || continue
+        uid=${bus%/bus}; uid=${uid##*/}
+        timeout 5 setpriv --reuid "$uid" --regid "$uid" --clear-groups \
+            env DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" \
+            notify-send --icon=system-run "Setup has finished" \
+            "The packages that were missing are here. Log out and back in to start using them." || :
+    done
+    exit 0
+fi
+[ -f "${GATHERD_CORE_COMPLETE:-/etc/gatherd/core-complete}" ] || exit 0
+if systemctl is-active --quiet gatherd-async.service; then exit 0; fi
+
+look
+if [ "$online" = no ]; then exit 0; fi
+if [ "$changed" = no ]; then
+    [ "$fleet" != none ] && [ "$tries" -lt "$max_unchanged" ] || exit 0
+    age=$(($(date +%s) - $(stat -c %Y "$state" 2>/dev/null || date +%s)))
+    [ "$age" -ge "$again_after" ] || exit 0
+fi
+systemctl start --no-block gatherd-async.service

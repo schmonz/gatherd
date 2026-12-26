@@ -48,6 +48,25 @@ sync_db_to_new_mirrors() {
     pacman -Syu --noconfirm
 }
 
+# Every browser gatherd prefers comes from its own package repo, and away from
+# home a new machine needs a browser before it can reach that: to get past a
+# hotel's login page, and to sign in to Tailscale. The base image has none. REST
+# removes this one once Helium is there.
+install_first_browser() {
+    pacman -S --noconfirm --needed firefox || echo "postinstall: no firefox; carrying on" >&2
+}
+
+# For these cards the driver is not in the kernel, so REST would have to download
+# it over the network it provides. The installer still has a network. The ids are
+# has_broadcom_wl's, in roles/machine_facts/tasks/main.yml, which says why only
+# these. DKMS builds for the installed kernel, not the installer's (measured in a
+# chroot, 2026-12-25).
+install_wifi_driver() {
+    lspci -n | grep -qE ' 14e4:(43a0|4360|43b1)( |$)' || return 0
+    pacman -S --noconfirm --needed linux-headers broadcom-wl-dkms ||
+        echo "postinstall: no Broadcom WiFi driver; the first boot will need a cable" >&2
+}
+
 register_boot_services() {
     ln -sf "$GATHERD_HOME/services/system/gatherd.service" /etc/systemd/system/gatherd.service
     systemctl enable gatherd.service
@@ -132,6 +151,8 @@ main() {
     install_gatherd
     select_fastest_mirrors "$target_user"
     sync_db_to_new_mirrors
+    install_first_browser
+    install_wifi_driver
     register_boot_services
     mask_conflicting_services
     preseed_grub_cmdline_fixes

@@ -31,7 +31,7 @@ in_vm()  { vm_ssh root "$*"; }
 
 # -- the base image ---------------------------------------------------------
 
-base_id() { sha256sum < "$REPO/tests/base-manifest.txt" | cut -c1-16; }
+base_id() { cat "$REPO/tests/base-manifest.txt" "$REPO/tests/lib/make-base.sh" | sha256sum | cut -c1-16; }
 
 base_is_fresh() {
     [ -f "$BASE" ] && [ "$(cat "$BASE.id" 2>/dev/null)" = "$(base_id)" ] &&
@@ -127,6 +127,14 @@ rest_result() {
 }
 
 rest_again() { in_vm rm -f /etc/gatherd/async-complete; rest; }
+
+within() { # <seconds> <condition>, checked in the VM
+    local deadline=$((SECONDS + $1))
+    until in_vm "$2" >/dev/null; do
+        [ "$SECONDS" -lt "$deadline" ] || return 1
+        sleep 5
+    done
+}
 
 unchanged() { # the recap of the last run of a playbook shows nothing done
     grep -qE '^localhost +:.*changed=0[[:space:]].*failed=0[[:space:]]' "$RUN/$1.log" ||
@@ -248,6 +256,69 @@ scenario_portal() { # every fleet source answers with a login page
     fleet_at "$(serve_portal)"
     assert "CORE converges" core
     without_fleet
+}
+
+scenario_recover() { # no fleet at first; then somebody signs in to Tailscale
+    boot recover
+    no_builds
+    local port
+    port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+    fleet_at "http://10.0.2.2:$port"
+    assert "CORE converges" core
+    refute "REST says it is not finished" rest
+    assert "and only for want of the fleet" only_the_fleet_failed
+    assert "Firefox is here meanwhile" in_vm 'pacman -Q firefox'
+    sleep 150
+    assert "with nothing new, REST is not repeated" in_vm \
+        '[ "$(journalctl -u gatherd-async -o cat --no-pager | grep -c ^Started)" = 1 ] || { journalctl -u gatherd-async -o cat | grep ^Started; false; }'
+    serve_fleet "$port" >/dev/null
+    assert "the fleet appears, and REST starts by itself" within 240 \
+        '[ "$(systemctl show -p ActiveState --value gatherd-async)" = active ]'
+    until in_vm '[ "$(systemctl show -p ActiveState --value gatherd-async)" != active ]'; do sleep 10; done
+    assert "and finishes" rest_result
+    assert "every fleet package is here" fleet_complete
+    refute "Firefox is gone again" in_vm 'pacman -Q firefox'
+    assert "nobody is looking for a reason to retry any more" within 120 '! systemctl is-active gatherd-retry.timer'
+    assert "nothing is noted as missing" in_vm '[ ! -s /etc/gatherd/fleet-absent ]'
+}
+
+scenario_migrate() { # a machine that used to build its own packages
+    boot migrate
+    # The last commit before delivery, with short lists: what matters is having
+    # its repository, not everything in it.
+    local before="$RUN/before"
+    git clone -q "$REPO" "$before" && git -C "$before" checkout -q 72bc428 || die "cannot get the old gatherd"
+    python3 - "$before/group_vars/all/main.yml" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+keep = {'aur_packages': ['cmd-polkit-git', 'autofs', 'arch-update', 'waterfox-bin'], 'vendored_packages': []}
+for var in re.findall(r'^((?:aur_\w+|vendored\w*)_packages|aur_packages):$', text, re.M):
+    body = ''.join(f'  - {name}\n' for name in keep.get(var, []))
+    text = re.sub(rf'^{var}:\n(?:(?:  .*|)\n)*?(?=\S|\Z)', f'{var}:{chr(10) + body if body else " []" + chr(10)}\n', text, flags=re.M)
+open(sys.argv[1], 'w').write(text)
+PY
+    deploy "$before"
+    core || true
+    rest || true
+    assert "it has the old repository, with packages in it" in_vm \
+        'pacman -Sl gatherd-aur | grep -q "cmd-polkit-git.*installed"'
+    in_vm 'pacman -Q' > "$RUN/had"
+    in_vm rm -rf /usr/local/lib/gatherd
+    deploy "$REPO"
+    fleet_at "$(serve_fleet)"
+    assert "CORE converges" core
+    assert "REST converges" rest
+    refute "the old repository is unregistered" in_vm 'grep gatherd-aur /etc/pacman.conf'
+    refute "and gone" in_vm 'ls -d /var/cache/gatherd-aur /var/lib/pacman/sync/gatherd-aur.db /home/tester/.cache/aurutils'
+    in_vm 'pacman -Qq' > "$RUN/has"
+    assert "no package was lost" test -z "$(cut -d' ' -f1 "$RUN/had" | sort | comm -23 - <(sort "$RUN/has") | grep -vxE 'firefox|claude-usage-waybar')"
+    assert "every fleet package is here" fleet_complete
+    assert "the machine is healthy" healthy
+    assert "pacman can upgrade everything" in_vm 'pacman -Syu --noconfirm >/dev/null'
+    # An older titools than the fleet's, from nowhere.
+    in_vm 'cd /tmp && mkdir old && cd old && printf "pkgname = titools\npkgbase = titools\npkgver = 0-1\npkgdesc = t\nurl = t\nbuilddate = 1\npackager = t\nsize = 1\narch = any\n" > .PKGINFO &&
+        bsdtar --zstd -cf ../titools-0-1-any.pkg.tar.zst .PKGINFO && pacman -Rdd --noconfirm titools && pacman -Udd --noconfirm ../titools-0-1-any.pkg.tar.zst' >/dev/null 2>&1
+    assert "arch-update's checker offers fleet upgrades" in_vm 'su - tester -c checkupdates | grep "^titools 0-1 ->"'
 }
 
 without_fleet() { # what must hold when no fleet package can be had

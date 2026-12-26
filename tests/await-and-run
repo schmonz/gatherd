@@ -169,5 +169,31 @@ assert "a missing gatherd-needs-run still runs the play" -f "$WORK/argv"
 run_runner "$WORK/etc/async-complete" "$WORK/gatherd/site-async.yml"
 assert "a current sentinel still skips the play" ! -f "$WORK/argv"
 
+# 8. --needs-network: REST waits for the internet, and is not fooled by a portal.
+#    gatherd-online is stubbed; tests/online has the real one.
+cat > "$WORK/gatherd/scripts/gatherd-online" <<STUB
+#!/bin/sh
+echo asked >> "$WORK/asked"
+[ -e "$WORK/online" ]
+STUB
+chmod 755 "$WORK/gatherd/scripts/gatherd-online"
+export GATHERD_ONLINE_PATIENCE=3
+rm -f "$WORK/etc/async-complete" "$STAMP" "$WORK/asked"
+run_runner --needs-network "$WORK/etc/async-complete" "$WORK/gatherd/site-async.yml"
+assert "offline: it gives up instead of running the play" ! -f "$WORK/argv"
+assert "and fails, so that a retry follows (rc=$RC)" "$RC" -eq 1
+assert "and stamps, so that the session is not held" -f "$STAMP"
+( sleep 1; : > "$WORK/online" ) &
+run_runner --needs-network "$WORK/etc/async-complete" "$WORK/gatherd/site-async.yml"
+assert "online after a while: it runs (rc=$RC)" -f "$WORK/argv"
+rm -f "$WORK/online" "$WORK/asked"
+printf '%s\n' "$HEAD" > "$WORK/etc/async-complete"
+run_runner --needs-network "$WORK/etc/async-complete" "$WORK/gatherd/site-async.yml"
+assert "a converged machine does not wait (rc=$RC)" "$RC" -eq 0
+assert "or ask" ! -f "$WORK/asked"
+rm -f "$WORK/etc/async-complete"
+run_runner "$WORK/etc/async-complete" "$WORK/gatherd/site-async.yml"
+assert "without the flag nothing asks either" ! -f "$WORK/asked"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

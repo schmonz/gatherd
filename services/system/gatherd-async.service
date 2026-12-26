@@ -1,6 +1,8 @@
 [Unit]
 Description=gatherd background package installation
 After=network-online.target nss-lookup.target gatherd.service
+# Tries again when the network or the fleet shows up; stops itself once REST is done.
+OnFailure=gatherd-retry.timer
 Wants=network-online.target nss-lookup.target
 
 [Service]
@@ -13,7 +15,8 @@ Wants=network-online.target nss-lookup.target
 # check, the galaxy install and the sleep inhibit all live in the script, which
 # keeps this unit portable to non-systemd inits.
 Type=simple
-ExecStart=/usr/local/lib/gatherd/scripts/gatherd-await-and-run /etc/gatherd/async-complete /usr/local/lib/gatherd/site-async.yml
+ExecStartPre=-/usr/local/lib/gatherd/scripts/gatherd-retry-rest --note
+ExecStart=/usr/local/lib/gatherd/scripts/gatherd-await-and-run --needs-network /etc/gatherd/async-complete /usr/local/lib/gatherd/site-async.yml
 StandardOutput=journal+console
 StandardError=journal+console
 

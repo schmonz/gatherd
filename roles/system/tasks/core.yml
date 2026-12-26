@@ -285,6 +285,10 @@
     - gatherd-vault.service
     - gatherd-async.service
     - gatherd-prompt-vault-console.service
+    - gatherd-retry.service
+    - gatherd-retry.timer
+    - gatherd-fetch-fleet.service
+    - gatherd-fetch-fleet.timer
   notify: Reload systemd
 
 # Predecessor of the await-and-run services: a path unit watching .vault_pass
@@ -330,6 +334,13 @@
   # appears — each blocks waiting for it, so 'started' is not meaningful
   # idempotent state.
   changed_when: false
+
+- name: Fetch new fleet packages every day
+  ansible.builtin.systemd:
+    name: gatherd-fetch-fleet.timer
+    enabled: true
+    state: started
+    no_block: true
 
 # The hinge-sensor systemd unit that used to live here is gone: the mechanism
 # (chuwi-minibook-tablet-mode) replaced it with a udev rule that binds the

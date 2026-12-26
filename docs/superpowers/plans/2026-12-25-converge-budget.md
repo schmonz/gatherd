@@ -10,6 +10,18 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-15-fleet-package-repo-design.md`, §7, and "gatherd must not have big, slow, resource-intensive steps" in `plans/TODO.md`. **Requires** the delivery plan merged; the stick plan is independent.
 
+## Added 2026-12-26: carry the speech model, do not start a browser for it
+
+Asked for by the human: a download left for later is a download over a hotel's network.
+
+Measured on atm-card, headless Waterfox 6.7.10, anonymous memory: an empty profile peaks at 827M; with the add-on fetching its model, 1020M. The model is a 46 MB download. The gigabyte is the browser.
+
+The model is kept in the profile as ordinary files, `storage/default/moz-extension+++<id>/{.metadata-v2,idb}`, 57M, 46 MB compressed. Copied into a fresh profile it loads with no download and no unpacking (`Loading HCL` logged, `extracting` not, nothing in the HTTP cache), **if** the add-on has the same id there, set through `extensions.webextensions.uuids` in `prefs.js`. With another id it hangs: the database records its owner.
+
+- A vendored package, `waterfox-speech-model-de`, whose build runs Waterfox headless once, in the fleet's VM, with a fixed id. It then reaches machines, and the stick, like any other package.
+- `roles/fleet/tasks/configure.yml` copies it into a Waterfox web app profile that has never been started, and writes the id to its `prefs.js`. Never to `user.js`, which is applied at every start and would reset the other add-ons' ids. A profile that has been started already is left alone.
+- If the add-on ever changes how it stores models, it downloads one, as today.
+
 ## Global Constraints
 
 - The requirement, from the TODO: a step that compiles, repackages hundreds of MB, or needs gigabytes of RAM does not belong on the machine being configured.

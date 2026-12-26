@@ -62,7 +62,9 @@ install_first_browser() {
 # these. DKMS builds for the installed kernel, not the installer's (measured in a
 # chroot, 2026-12-25).
 install_wifi_driver() {
-    lspci -n | grep -qE ' 14e4:(43a0|4360|43b1)( |$)' || return 0
+    local cards
+    cards=$(lspci -n) || return 0
+    grep -qE ' 14e4:(43a0|4360|43b1)( |$)' <<< "$cards" || return 0
     pacman -S --noconfirm --needed linux-headers broadcom-wl-dkms ||
         echo "postinstall: no Broadcom WiFi driver; the first boot will need a cable" >&2
 }

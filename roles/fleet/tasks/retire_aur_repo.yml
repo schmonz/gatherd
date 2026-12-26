@@ -2,8 +2,7 @@
 # Machines converged before the fleet existed built their own packages into a
 # local repository, [gatherd-aur], and never pruned it: 8.4G on one of them.
 #
-# Only once every fleet package is here, because until then this is the only
-# place some of them can be reinstalled from. pacman.conf first, so that pacman
+# pacman.conf first, so that pacman
 # never sees a registered repository without its database.
 
 - name: Unregister the old local AUR repository

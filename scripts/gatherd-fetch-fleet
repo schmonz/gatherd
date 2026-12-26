@@ -300,14 +300,18 @@ def choose(sources, accepted):
     return newest
 
 
+def remember(names):
+    partial = CACHE / 'wanted.part'
+    partial.write_text('\n'.join(names) + '\n')
+    settle(partial, CACHE / 'wanted')
+
+
 def fetch(args, keys, scratch):
     remembered = CACHE / 'wanted'
     wanted = remembered.read_text().split() if remembered.exists() else []
     if set(args.want) - set(wanted):
         wanted = sorted({*wanted, *args.want})
-        partial = CACHE / 'wanted.part'
-        partial.write_text('\n'.join(wanted) + '\n')
-        settle(partial, remembered)
+        remember(wanted)
     for leftover in CACHE.glob('*.part'):
         leftover.unlink()
 
@@ -355,7 +359,7 @@ def fetch(args, keys, scratch):
         gone = [name for name in missing if name not in packages and
                 name not in args.want and name not in installed]
         if gone:
-            remembered.write_text('\n'.join(n for n in wanted if n not in gone) + '\n')
+            remember(n for n in wanted if n not in gone)
     print(*missing, sep='\n', end='\n' if missing else '')
     return 3 if missing else 0
 

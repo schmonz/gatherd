@@ -144,10 +144,8 @@ start_when() {
 start_now "/usr/lib/xdg-desktop-portal"  # needs: xdg-desktop-portal
 # A watcher, not a probe, so it is immediate even though captive-browser itself
 # arrives with REST: what it needs at start is nmcli, and it must already be
-# listening when a portal appears. It cannot actually clear one during a pave --
-# nothing in the base image can, measured -- so on a portal hit with no
-# captive-browser installed it logs the detection and raises a critical
-# notification telling the human to clear the portal from another device.
+# listening when a portal appears. During a pave it opens the Firefox that
+# postinstall left for it, and with no browser at all it says so.
 start_now "$bin/gatherd-prompt-captiveportal"  # needs: networkmanager coreutils procps-ng sway libnotify
 # Reports the CORE run's outcome, which is settled before the greeter appears.
 start_now "$bin/gatherd-prompt-lastrun"  # needs: libnotify coreutils

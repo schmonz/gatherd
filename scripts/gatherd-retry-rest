@@ -7,8 +7,8 @@
 # was cleared) or the fleet appearing with packages REST has not been tried with
 # (somebody signed in to Tailscale).
 #
-# With nothing new, it still gets a few more tries, half an hour apart, as long
-# as the fleet answers: on a bad network a download may have failed half way.
+# With nothing new, it still gets a few more tries, half an hour apart: on a bad
+# network REST may have died in a gap too short to be noticed here.
 #
 # Usage: gatherd-retry-rest          decide, and maybe start REST
 #        gatherd-retry-rest --note   REST is starting: record what it starts with
@@ -65,9 +65,18 @@ fi
 if systemctl is-active --quiet gatherd-async.service; then exit 0; fi
 
 look
-if [ "$online" = no ]; then exit 0; fi
+if [ "$online" = no ]; then
+    # Remember, so that the internet coming back counts as news: REST may have
+    # died of this. Without touching the date, which is when it was last tried.
+    if [ "$was_online" = yes ]; then
+        tried=$(stat -c %Y "$state")
+        printf 'no\n%s\n%s\n' "$was_fleet" "$tries" > "$state"
+        touch -d "@$tried" "$state"
+    fi
+    exit 0
+fi
 if [ "$changed" = no ]; then
-    [ "$fleet" != none ] && [ "$tries" -lt "$max_unchanged" ] || exit 0
+    [ "$tries" -lt "$max_unchanged" ] || exit 0
     age=$(($(date +%s) - $(stat -c %Y "$state" 2>/dev/null || date +%s)))
     [ "$age" -ge "$again_after" ] || exit 0
 fi

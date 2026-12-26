@@ -11,28 +11,38 @@
 # (observed at LaPromNyack). `stdbuf -oL` forces line buffering so each event is
 # delivered the moment nmcli prints it.
 #
+# It only reports changes, though: started behind a portal that NetworkManager
+# has already found, it says nothing. So the present state is asked for first and
+# fed in as if it had just been reported.
+#
 # Self-restarting (replaces systemd Restart=always): respawns nmcli monitor if
 # it exits. captive-browser's output is logged — hitting a portal is a rare,
 # hard-to-stage event, so without a log there's nothing to diagnose afterward.
 log="${XDG_CACHE_HOME:-$HOME/.cache}/captive-browser.log"
+# The pid of the Firefox opened here, if one was.
 ours="${XDG_RUNTIME_DIR:-/tmp}/gatherd-portal-firefox"
 rm -f "$ours"
+
+ours_is_open() { [ -e "$ours" ] && kill -0 "$(cat "$ours")" 2>/dev/null; }
+
 while :; do
-    LC_ALL=C stdbuf -oL nmcli monitor 2>/dev/null | while IFS= read -r line; do
+    {
+        echo "Connectivity is now '$(LC_ALL=C nmcli networking connectivity 2>/dev/null)'"
+        LC_ALL=C exec stdbuf -oL nmcli monitor 2>/dev/null
+    } | while IFS= read -r line; do
         case "$line" in
             *[Cc]onnectivity*[Pp]ortal*)
                 # captive-browser and the helium it drives come from the fleet, and a
                 # portal is exactly what stops a new machine reaching that. postinstall
                 # leaves Firefox behind for this. Any plain-HTTP page will do: the portal
-                # answers in its place. The marker is so that only a Firefox opened here
-                # is closed again.
+                # answers in its place.
                 command -v captive-browser >/dev/null 2>&1 || {
                     if command -v firefox >/dev/null 2>&1; then
-                        [ -e "$ours" ] && continue
+                        ours_is_open && continue
                         printf '\n===== portal detected %s; launching firefox =====\n' \
                             "$(date '+%F %T')" >>"$log"
-                        : > "$ours"
                         firefox --new-window http://ping.archlinux.org/nm-check.txt >>"$log" 2>&1 &
+                        echo $! > "$ours"
                         continue
                     fi
                     printf '\n===== portal detected %s; no browser installed yet =====\n' \

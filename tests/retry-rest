@@ -64,8 +64,18 @@ echo 'http://y 2030-01-02T00:00:00Z' > "$WORK/fleet"
 tick; rests "nor is getting the same one back"
 rm "$WORK/online"
 tick; rests "nor losing the internet"
-
 : > "$WORK/online"
+tick; starts "but getting it back is: REST may have died when it went"
+tick --note
+rm "$WORK/fleet"
+touch -d '1 hour ago' "$WORK/run/retry-state"
+tick; starts "a drop too short to notice: half an hour on, another try, fleet or no fleet"
+touch -d '1 hour ago' "$WORK/run/retry-state"
+rm "$WORK/online"; tick; : > "$WORK/online"
+if [ "$(($(date +%s) - $(stat -c %Y "$WORK/run/retry-state")))" -gt 3000 ]; then ok "noticing an outage does not restart that clock"; else bad "noticing an outage does not restart that clock"; fi
+tick --note
+
+: > "$WORK/online"; echo 'http://y 2030-01-02T00:00:00Z' > "$WORK/fleet"
 touch -d '1 hour ago' "$WORK/run/retry-state"
 tick; starts "half an hour on, with the fleet there: another try"
 for _ in 1 2 3 4 5; do tick --note; done

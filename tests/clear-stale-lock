@@ -1,0 +1,29 @@
+#!/bin/sh
+# Unit tests for gatherd-clear-stale-lock.
+#
+# Usage: tests/clear-stale-lock
+set -eu
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+PASS=0
+FAIL=0
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+mkdir "$WORK/bin" "$WORK/db"
+printf '#!/bin/sh\n[ -e "%s/running" ]\n' "$WORK" > "$WORK/bin/pgrep"; chmod +x "$WORK/bin/pgrep"
+printf 'cpu 0\nbtime %s\n' "$(date -d '1 hour ago' +%s)" > "$WORK/stat"
+ok()  { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; }
+clear_it() { PATH="$WORK/bin:$PATH" GATHERD_PACMAN_DB="$WORK/db" GATHERD_PROC_STAT="$WORK/stat" "$REPO/scripts/gatherd-clear-stale-lock" >"$WORK/out" || bad "it exits 0"; }
+gone() { if [ -e "$WORK/db/db.lck" ]; then bad "$1"; else ok "$1"; fi; }
+kept() { if [ -e "$WORK/db/db.lck" ]; then ok "$1"; else bad "$1"; fi; }
+
+clear_it; gone "no lock, nothing to do"
+if [ -s "$WORK/out" ]; then bad "or say"; else ok "or say"; fi
+touch -d '2 hours ago' "$WORK/db/db.lck"; clear_it; gone "a lock from before this boot is cleared"
+if grep -q cleared "$WORK/out"; then ok "and said so"; else bad "and said so"; fi
+touch "$WORK/db/db.lck"; clear_it; kept "one from this boot is somebody's"
+touch -d '2 hours ago' "$WORK/db/db.lck"; : > "$WORK/running"
+clear_it; kept "with a pacman running, an old date may be a clock that was set"
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

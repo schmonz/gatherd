@@ -21,23 +21,51 @@ import gatherd_playbooks as playbooks
 
 BUILDERS = {'aur', 'makepkg', 'extra-x86_64-build', 'cargo', 'yay', 'paru',
             'gatherd-build-locally'}
+MODULES = {'kewlfft.aur.aur', 'community.general.make', 'make',
+           'community.general.cargo', 'cargo'}
 RUNS = re.compile(r'^(?:ansible\.(?:builtin|legacy)\.)?(?:command|shell|script|raw|expect)$')
+
+
+def split(text):
+    """The words of a shell command, and of any command quoted inside it."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    words = []
+    for word in lexer:
+        # A word with a space in it was quoted, as su -c and bash -c take one.
+        words += split(word) if re.search(r'\s', word) else [word]
+    return words
 
 
 def words_of(spec):
     """Every word a command-like module would run, or raise ValueError."""
     if isinstance(spec, dict):
         if isinstance(spec.get('argv'), list):
-            return [str(word) for word in spec['argv']]
+            return [word for item in spec['argv'] for word in split(shlex.quote(str(item)))]
         spec = spec.get('cmd') or spec.get('command') or ''
     # A template cannot be split like shell, and is not where a tool is named.
-    text = re.sub(r'\{\{.*?\}\}', '_', str(spec), flags=re.S)
-    words = []
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    for word in lexer:
-        words.append(word)
-    return words
+    return split(re.sub(r'\{\{.*?\}\}', '_', str(spec), flags=re.S))
+
+
+def tools_in(words, root):
+    """The build tools among these words, and in any script of ours they run."""
+    names = [Path(word).name for word in words]
+    tools = set(names) & BUILDERS
+    if any(pair in (('go', 'install'), ('go', 'build')) for pair in zip(names, names[1:])):
+        tools.add('go')
+    for word, name in zip(words, names):
+        script = root / 'scripts' / name
+        if 'scripts/' not in word or name in BUILDERS or not script.is_file():
+            continue
+        text = script.read_text()
+        if not re.match(r'#!.*\b(ba|da)?sh\b', text):
+            continue
+        # Crude, and that is fine here: a tool named outside a comment or a
+        # message is worth a look.
+        for line in text.splitlines():
+            line = re.sub(r'(^|\s)#.*|\'[^\']*\'|"[^"]*"', ' ', line)
+            tools |= {f'{tool} (in {name})' for tool in set(re.split(r'[\s;|&()]+', line)) & BUILDERS}
+    return sorted(tools)
 
 
 def tasks(node):
@@ -60,6 +88,8 @@ def main():
         where = path.relative_to(root).as_posix()
         for task in tasks(playbooks.load(path)):
             for key, spec in task.items():
+                if key in MODULES:
+                    found.append(f'{where}: {task.get("name", "?")}: uses {key}')
                 if not RUNS.match(str(key)):
                     continue
                 try:
@@ -70,7 +100,7 @@ def main():
                         raise playbooks.CannotRun(
                             f'{where}: {task.get("name", "?")}: {failure}') from failure
                     words = str(spec).split()
-                tools = sorted({Path(word).name for word in words} & BUILDERS)
+                tools = tools_in(words, root)
                 if tools:
                     found.append(f'{where}: {task.get("name", "?")}: runs {", ".join(tools)}')
     if found:

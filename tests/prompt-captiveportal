@@ -1,0 +1,68 @@
+#!/bin/sh
+# Unit tests for gatherd-prompt-captiveportal, with nmcli and the browsers
+# stubbed. The script runs for ever, so each case gives it a few seconds.
+#
+# Usage: tests/prompt-captiveportal
+set -eu
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+PASS=0
+FAIL=0
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+mkdir "$WORK/bin" "$WORK/cache" "$WORK/run"
+stub() { cat > "$WORK/bin/$1"; chmod +x "$WORK/bin/$1"; }
+stub nmcli <<S
+#!/bin/sh
+case "\$*" in
+monitor) cat "$WORK/events"; exec sleep 60 ;;
+*connectivity*) cat "$WORK/now" ;;
+esac
+S
+stub firefox <<S
+#!/bin/sh
+echo "firefox \$*" >> "$WORK/calls"
+[ -e "$WORK/closes" ] || exec sleep 60
+S
+stub swaymsg <<S
+#!/bin/sh
+echo "swaymsg \$*" >> "$WORK/calls"
+S
+stub notify-send <<S
+#!/bin/sh
+echo "notify \$*" >> "$WORK/calls"
+S
+ok()  { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; cat "$WORK/calls"; }
+watch() { # <connectivity now> <events...>
+    printf '%s\n' "$1" > "$WORK/now"; shift
+    : > "$WORK/events"; : > "$WORK/calls"
+    for e; do printf "Connectivity is now '%s'\n" "$e" >> "$WORK/events"; done
+    # A PATH with nothing else on it, so that this machine's browsers are not found.
+    PATH="$WORK/bin:$WORK/sys" XDG_CACHE_HOME="$WORK/cache" XDG_RUNTIME_DIR="$WORK/run" \
+        setsid timeout 3 sh "$REPO/scripts/gatherd-prompt-captiveportal" >/dev/null 2>&1 || :
+    pkill -f "$WORK/bin/" 2>/dev/null || :
+}
+count() { grep -c "^$1" "$WORK/calls" || :; }
+mkdir "$WORK/sys"
+for t in setsid sh cat date stdbuf sleep pgrep rm mkdir grep kill timeout env; do ln -s "$(command -v $t)" "$WORK/sys/$t" 2>/dev/null || :; done
+
+watch full
+if [ "$(count firefox)" = 0 ]; then ok "online, nothing opens"; else bad "online, nothing opens"; fi
+watch portal
+if [ "$(count firefox)" = 1 ]; then ok "already behind a portal at login: Firefox opens"; else bad "already behind a portal at login: Firefox opens"; fi
+watch full portal
+if [ "$(count firefox)" = 1 ]; then ok "a portal that appears later: Firefox opens"; else bad "a portal that appears later: Firefox opens"; fi
+watch portal portal portal
+if [ "$(count firefox)" = 1 ]; then ok "it is not opened twice"; else bad "it is not opened twice"; fi
+: > "$WORK/closes"
+watch portal portal
+if [ "$(count firefox)" = 2 ]; then ok "unless it was closed"; else bad "unless it was closed"; fi
+rm "$WORK/closes"
+watch portal full
+if [ "$(count swaymsg)" = 1 ]; then ok "past the portal, its window closes"; else bad "past the portal, its window closes"; fi
+rm "$WORK/bin/firefox"
+watch portal
+if [ "$(count notify)" = 1 ]; then ok "with no browser at all, it says so"; else bad "with no browser at all, it says so"; fi
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

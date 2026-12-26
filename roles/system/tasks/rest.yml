@@ -1,4 +1,9 @@
 ---
+- name: Clear a pacman lock left by a power loss
+  ansible.builtin.command: "{{ setup_dir }}/scripts/gatherd-clear-stale-lock"
+  register: _stale_lock
+  changed_when: _stale_lock.stdout != ''
+
 - name: Remove polkit-gnome (replaced by our fuzzel polkit agent)
   community.general.pacman:
     name: polkit-gnome

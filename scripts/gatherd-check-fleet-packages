@@ -64,7 +64,21 @@ def walk(root):
     if unreadable:
         raise CannotRun(f'cannot tell which packages `{unreadable[0]}` names; an '
                         'install must name a literal, a list or a bare {{ var }}')
-    return gv, {name for _, names, _ in events for name in names}
+    if root / FLEET_ROLE not in seen:
+        unreached = f'no playbook reaches {FLEET_ROLE}, so nothing installs the fleet\'s packages'
+    else:
+        unreached = None
+    return gv, {name for _, names, _ in events for name in names}, unreached
+
+
+def chosen(root):
+    """The expression the fleet role computes fleet_wanted with."""
+    path = root / FLEET_ROLE
+    for task in playbooks.load(path) if path.is_file() else []:
+        facts = task.get('ansible.builtin.set_fact') or {}
+        if 'fleet_wanted' in facts:
+            return str(facts['fleet_wanted'])
+    return ''
 
 
 def stale_srcinfo(root, name):
@@ -85,11 +99,11 @@ def stale_srcinfo(root, name):
     return None
 
 
-def check(root, gv, installed):
+def check(root, gv, installed, unreached):
     listed = playbooks.fleet_list(gv)
-    role = root / FLEET_ROLE
-    text = role.read_text() if role.is_file() else ''
-    problems = [f'{FLEET_ROLE} never mentions {var}, so nothing installs it'
+    text = chosen(root)
+    problems = [unreached] if unreached else []
+    problems += [f'{FLEET_ROLE} never mentions {var}, so nothing installs it'
                 for var in playbooks.fleet_vars(gv) if not re.search(rf'\b{var}\b', text)]
     problems += [f'{name} comes from the fleet, but another task installs it directly'
                  for _, name in listed if name in installed]
@@ -111,7 +125,7 @@ def main():
         raise CannotRun('usage: gatherd-check-fleet-packages '
                         '[--list|--official] [repo-root]')
     root = Path(args[0] if args else '.').resolve()
-    gv, installed = walk(root)
+    gv, installed, unreached = walk(root)
     if mode == '--list':
         for kind, name in playbooks.fleet_list(gv):
             print(kind, name)
@@ -119,7 +133,7 @@ def main():
     if mode == '--official':
         print(*sorted(installed), sep='\n')
         return 0
-    return check(root, gv, installed)
+    return check(root, gv, installed, unreached)
 
 
 if __name__ == '__main__':

@@ -8,6 +8,8 @@
   community.general.pacman:
     name: firefox
     state: absent
+  # It can wait for another day; what follows cannot.
+  failed_when: false
   when: "'helium-browser-bin' not in fleet_absent"
 
 - name: Enable and start autofs
@@ -163,4 +165,8 @@
   become: true
   become_method: ansible.builtin.su
   become_user: "{{ target_user }}"
-  when: "['localsend-bin', 'piavpn-bin'] | intersect(fleet_absent) | length == 0"
+  # Only on the run that brings them: REST can run more than once a session, and
+  # each of these would start again.
+  when:
+    - "['localsend-bin', 'piavpn-bin'] | intersect(fleet_absent) | length == 0"
+    - "['localsend-bin', 'piavpn-bin'] | intersect((_fleet_install.stdout | from_json).installed) | length > 0"

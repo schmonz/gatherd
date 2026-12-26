@@ -43,7 +43,7 @@ vendored_packages: [listed-vendored]
 vendored_slow_packages: []
 VARS
     printf -- '---\n[]\n' > "$WORK/site-core.yml"
-    { printf -- '---\n- hosts: localhost\n  tasks:\n'; cat; } > "$WORK/site-async.yml"
+    { printf -- '---\n- hosts: localhost\n  tasks:\n    - ansible.builtin.import_role:\n        name: fleet\n'; cat; } > "$WORK/site-async.yml"
 }
 
 rc "the real tree exits 0" 0 "$REPO"
@@ -62,8 +62,11 @@ says  "a hardware-gated driver is official"          broadcom-wl-dkms
 lacks "a package only ever removed is not"           firefox
 lacks "an AUR package is not"                        mbpfan
 
-role() { printf '%s\n' "$1" > "$WORK/roles/fleet/tasks/main.yml"; }
-role '# aur_packages vendored_packages vendored_slow_packages'
+role() { # the lists the role chooses from
+    { printf -- '---\n# aur_packages in a comment counts for nothing\n- name: Choose\n  ansible.builtin.set_fact:\n    fleet_wanted: >-\n'
+      printf '      {{ %s }}\n' "$1"; } > "$WORK/roles/fleet/tasks/main.yml"
+}
+role 'aur_packages + vendored_packages + vendored_slow_packages'
 fixture <<'TASKS'
     - name: Install something official
       community.general.pacman:
@@ -71,10 +74,10 @@ fixture <<'TASKS'
 TASKS
 rc "a fleet the role installs, and nobody else, exits 0" 0 "$WORK"
 
-role '# vendored_packages vendored_slow_packages my_aur_packages_2'
+role 'vendored_packages + vendored_slow_packages + my_aur_packages_2'
 rc "a list the role never mentions exits 1" 1 "$WORK"
 names "and is named" 'never mentions aur_packages'
-role '# aur_packages vendored_packages vendored_slow_packages'
+role 'aur_packages + vendored_packages + vendored_slow_packages'
 
 fixture <<'TASKS'
     - name: Install a fleet package the old way
@@ -91,6 +94,14 @@ fixture <<'TASKS'
         state: absent
 TASKS
 rc "removing one is no violation" 0 "$WORK"
+
+sed -i '/import_role/,+1d' "$WORK/site-async.yml"
+rc "a fleet role no playbook reaches exits 1" 1 "$WORK"
+names "and says so" 'no playbook reaches'
+fixture <<'TASKS'
+    - name: Nothing much
+      ansible.builtin.command: "true"
+TASKS
 
 echo 'pkgrel=2' >> "$WORK/packaging/listed-vendored/PKGBUILD"
 rc "a stale .SRCINFO exits 1" 1 "$WORK"

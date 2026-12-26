@@ -309,9 +309,16 @@ PY
     in_vm 'pacman -Q' > "$RUN/had"
     in_vm rm -rf /usr/local/lib/gatherd
     deploy "$REPO"
-    fleet_at "$(serve_fleet)"
+    # It pulls this away from home, where there is no fleet to be had.
+    fleet_at http://10.0.2.2:9
     assert "CORE converges" core
-    assert "REST converges" rest
+    refute "REST is not finished without the fleet" rest
+    assert "so the old repository stays, and works" in_vm 'pacman -Sp gatherd-aur/cmd-polkit-git >/dev/null'
+    in_vm 'pacman -Qq' > "$RUN/away"
+    assert "and no package was lost" test -z "$(cut -d' ' -f1 "$RUN/had" | sort | comm -23 - <(sort "$RUN/away") | grep -vx firefox)"
+    # And then it comes home.
+    fleet_at "$(serve_fleet)"
+    assert "REST converges" rest_again
     refute "the old repository is unregistered" in_vm 'grep gatherd-aur /etc/pacman.conf'
     refute "and gone" in_vm 'ls -d /var/cache/gatherd-aur /var/lib/pacman/sync/gatherd-aur.db /home/tester/.cache/aurutils'
     in_vm 'pacman -Qq' > "$RUN/has"

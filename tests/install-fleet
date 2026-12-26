@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for gatherd-install-fleet, with pacman and gatherd-fetch-fleet stubbed.
+"""Tests for gatherd-install-fleet, with pacman stubbed.
 
 The stub pacman keeps an installed set and refuses a transaction containing any
 name in broken/, the way one bad package sinks a real one.
@@ -43,15 +43,9 @@ case $op in
     for a; do case $a in -*) ;; *) : > "$STUB/installed/${a#gatherd-fleet/}" ;; esac; done ;;
 esac
 '''
-FETCH = '''#!/bin/sh
-echo "fetch $*" >> "$STUB/log"
-cat "$STUB/fetch-says" 2>/dev/null
-exit "$(cat "$STUB/fetch-rc" 2>/dev/null || echo 0)"
-'''
-
 
 class World:
-    def __init__(self, offered='', installed='', broken='', fetch_rc=0):
+    def __init__(self, offered='', installed='', broken=''):
         self.dir = Path(tempfile.mkdtemp())
         for d in ('installed', 'broken', 'bin', 'db'):
             (self.dir / d).mkdir()
@@ -60,11 +54,9 @@ class World:
         for name in broken.split():
             (self.dir / 'broken' / name).touch()
         (self.dir / 'offered').write_text('\n'.join(offered.split()) + '\n')
-        (self.dir / 'fetch-rc').write_text(str(fetch_rc))
         shutil.copy(REPO / 'scripts/gatherd-install-fleet', self.dir / 'bin')
-        for name, text in (('pacman', PACMAN), ('gatherd-fetch-fleet', FETCH)):
-            (self.dir / 'bin' / name).write_text(text)
-            (self.dir / 'bin' / name).chmod(0o755)
+        (self.dir / 'bin/pacman').write_text(PACMAN)
+        (self.dir / 'bin/pacman').chmod(0o755)
 
     def start(self, *names, **env):
         return subprocess.Popen([str(self.dir / 'bin/gatherd-install-fleet'), *names],
@@ -91,8 +83,6 @@ got = w.run('a', 'b', 'c')
 check('everything offered is installed', got == {'installed': ['a', 'b', 'c'], 'present': [], 'missing': [], 'failed': []} and w.rc == 0, (got, w.err))
 check('in one transaction', w.transactions() == 1, w.log)
 check('from the fleet and nowhere else', any('gatherd-fleet/a' in line for line in w.log), w.log)
-check('after asking for all of it', w.log[0].startswith('fetch') and '--want a b c' in w.log[0] or
-      any(line.startswith('fetch') and line.endswith('--want a b c') for line in w.log), w.log)
 
 w = World(offered='a b c', broken='b')
 got = w.run('a', 'b', 'c')
@@ -104,10 +94,10 @@ got = w.run('a', 'b')
 check('an installed package is left alone', got['present'] == ['a'] and got['installed'] == ['b'] and
       not any('gatherd-fleet/a' in line for line in w.log), w.log)
 
-w = World(offered='a', installed='z', fetch_rc=3)
+w = World(offered='a', installed='z')
 got = w.run('a', 'x', 'z')
 check('what is not offered is missing', got == {'installed': ['a'], 'present': ['z'], 'missing': ['x'], 'failed': []}, got)
-w = World(fetch_rc=1)
+w = World()
 got = w.run('a', 'b')
 check('nothing reachable at all is a report, not an error', got['missing'] == ['a', 'b'] and w.rc == 0 and w.transactions() == 0, (got, w.rc))
 w = World(installed='a b')
@@ -121,6 +111,14 @@ waiting = child.poll() is None
 (w.dir / 'db/db.lck').unlink()
 out, _ = child.communicate(timeout=30)
 check('it waits for somebody else\'s pacman', waiting and json.loads(out)['installed'] == ['a'], out)
+
+w = World(offered='a b c d e')
+(w.dir / 'db/db.lck').touch()
+began = time.monotonic()
+got = w.run('a', 'b', 'c', 'd', 'e', GATHERD_FLEET_PATIENCE='2')
+check('a lock that never goes is waited for once, not once a package', time.monotonic() - began < 5, time.monotonic() - began)
+check('and is blamed instead of the packages', got['failed'] == list('abcde') and 'db.lck' in w.err and
+      w.transactions() == 0, (got, w.err))
 
 print(f'\n{passed} passed, {failed} failed')
 sys.exit(failed != 0)

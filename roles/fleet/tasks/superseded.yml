@@ -2,6 +2,10 @@
 # Packages that a fleet package replaces but does not declare it replaces. pacman
 # asks before removing one, --noconfirm answers no, and the install fails, so they
 # go first. Each is recorded in MIGRATIONS.md.
+#
+# Only when the replacement is at hand, or a laptop away from home would lose the
+# one and not get the other. And never fatal: a package that cannot be removed
+# costs its replacement, not every fleet package after it.
 
 - name: Remove the superseded claude-desktop-bin
   # claude-desktop conflicts with claude-desktop-bin but does not replace it,
@@ -11,6 +15,8 @@
   community.general.pacman:
     name: claude-desktop-bin
     state: absent
+  failed_when: false
+  when: "'claude-desktop' in _fleet_offered.stdout_lines"
 
 - name: Remove the system-Electron Slack and Teams and the Electrons they pulled in
   # slack-desktop conflicts with slack-electron, and teams-for-linux-bin with
@@ -27,6 +33,8 @@
       - electron44
       - asar
     state: absent
+  failed_when: false
+  when: "['slack-desktop', 'teams-for-linux-bin'] | difference(_fleet_offered.stdout_lines) | length == 0"
 
 - name: Remove the deprecated claude-cowork-service
   # Its maintainer retired it once Anthropic's own Linux build of Claude
@@ -36,6 +44,8 @@
   community.general.pacman:
     name: claude-cowork-service
     state: absent
+  failed_when: false
+  when: "'claude-desktop' in _fleet_offered.stdout_lines"
 
 - name: Remove the Claude-only waybar usage meter
   # Replaced by omarchy-ai-usage-git. Machines converged before carry it; a
@@ -43,3 +53,5 @@
   community.general.pacman:
     name: claude-usage-waybar
     state: absent
+  failed_when: false
+  when: "'omarchy-ai-usage-git' in _fleet_offered.stdout_lines"

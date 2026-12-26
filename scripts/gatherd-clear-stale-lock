@@ -1,0 +1,15 @@
+#!/bin/sh
+# Remove a pacman lock that a power loss left behind.
+#
+# Losing power in the middle of a transaction, likeliest on a first boot, leaves
+# /var/lib/pacman/db.lck with nobody to remove it, and every install after that
+# waits and fails. A lock older than this boot has no owner. But dates lie when a
+# clock is set, so it must also be true that no pacman is running.
+set -u
+lock="${GATHERD_PACMAN_DB:-/var/lib/pacman}/db.lck"
+[ -e "$lock" ] || exit 0
+booted=$(sed -n 's/^btime //p' "${GATHERD_PROC_STAT:-/proc/stat}")
+made=$(stat -c %Y "$lock") || exit 0
+[ "$made" -lt "$booted" ] || exit 0
+if pgrep -x 'pacman|yay|paru|packagekitd' >/dev/null; then exit 0; fi
+rm -f "$lock" && echo "cleared $lock, left from before this boot"

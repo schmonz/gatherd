@@ -55,6 +55,33 @@ T
 builds "the short module name" <<'T'
   shell: makepkg
 T
+builds "one inside su -c" <<'T'
+  ansible.builtin.command: su tester -c "cd /tmp && makepkg -si"
+T
+builds "one inside bash -c in argv" <<'T'
+  ansible.builtin.command:
+    argv: [bash, -c, "cd x && cargo build"]
+T
+builds "go install" <<'T'
+  ansible.builtin.command: go install example.org/x@latest
+T
+builds "the AUR module" <<'T'
+  kewlfft.aur.aur:
+    name: foo
+T
+builds "the make module" <<'T'
+  community.general.make:
+    chdir: /tmp/x
+T
+printf '#!/bin/sh\n# makepkg is only mentioned here\ncd x\nmakepkg -si\n' > "$WORK/scripts/gatherd-sneaky"
+builds "a script of ours that builds" <<'T'
+  ansible.builtin.command: "{{ setup_dir }}/scripts/gatherd-sneaky"
+T
+printf '#!/bin/sh\n# makepkg is only mentioned here\ncd x\n' > "$WORK/scripts/gatherd-sneaky"
+task <<'T'
+  ansible.builtin.command: "{{ setup_dir }}/scripts/gatherd-sneaky"
+T
+rc "one that only mentions it does not" 0
 builds "one inside a rescue" <<'T'
   block:
     - name: Fine

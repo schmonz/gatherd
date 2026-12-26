@@ -30,6 +30,22 @@
   notify: Restart autofs
   when: "'autofs' not in fleet_absent"
 
+- name: Give new Waterfox web app profiles their speech model
+  ansible.builtin.command:
+    argv:
+      - "{{ setup_dir }}/scripts/gatherd-seed-speech-model"
+      - "{{ target_home }}/.local/share/ice/waterfox-profiles/{{ item.codename }}"
+      - "{{ speech_polyfill_extension_id }}"
+  loop: "{{ waterfox_web_apps }}"
+  loop_control:
+    label: "{{ item.codename }}"
+  register: _speech_model_seed
+  changed_when: _speech_model_seed.stdout != ''
+  become: true
+  become_method: ansible.builtin.su
+  become_user: "{{ target_user }}"
+  when: "'waterfox-speech-model-de' not in fleet_absent"
+
 # KOReader probes for e-reader hardware before falling back to its desktop
 # build, and one of the Kobo markers it looks for is a bare /usr/bin/hwdetect.
 # On Arch that path belongs to the `hwdetect` package (it generates module

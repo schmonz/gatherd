@@ -319,6 +319,8 @@ vendored_packages:
 
 # The same, for backup-taavi-ti84's scripts. They link against the TI libraries.
 vendored_slow_packages:
+  # For the web app whose speaking exercises need it; see its PKGBUILD.
+  - waterfox-speech-model-de
   - titools
   - ti-tools
   - 8xvtopy

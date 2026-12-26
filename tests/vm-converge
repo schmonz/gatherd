@@ -253,6 +253,8 @@ scenario_home() { # the fleet repo within reach
     assert "REST converges" rest
     assert "every fleet package is here" fleet_complete
     refute "nothing was built" built_something
+    assert "the speech model is in place, and no browser was started for it" in_vm \
+        'cd /home/tester/.local/share/ice/waterfox-profiles/Duolingo && [ "$(du -sm storage | cut -f1)" -gt 40 ] && [ ! -e cache2 ]'
     assert "the machine is healthy" healthy
     assert "pacman can upgrade everything" in_vm 'pacman -Syu --noconfirm >/dev/null'
     assert "CORE again" core

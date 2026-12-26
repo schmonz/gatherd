@@ -1,0 +1,31 @@
+#!/bin/sh
+# Put the packaged speech model into a Waterfox profile that was never started.
+#
+# packaging/waterfox-speech-model-de says what the model is and why it comes this
+# way. It only fits a profile that gives the add-on the id the model was made with,
+# and a profile chooses ids the first time it starts, so afterwards it is too late
+# and nothing is touched: that profile has fetched its own, or will.
+#
+# The id goes in prefs.js, which Waterfox reads once and then owns. In user.js it
+# would be applied at every start, and take the other add-ons' ids away.
+#
+# Usage: gatherd-seed-speech-model <profile> <add-on>    prints something if it did
+set -eu
+
+model="${GATHERD_SPEECH_MODEL:-/usr/share/waterfox-speech-model-de}"
+profile=$1
+addon=$2
+
+[ -d "$profile" ] || { echo "${0##*/}: $profile is not there" >&2; exit 1; }
+[ ! -e "$profile/prefs.js" ] || exit 0
+
+id=$(cat "$model/addon-id")
+storage="$profile/storage/default"
+mkdir -p "$storage"
+rm -rf "${storage:?}/moz-extension+++$id"
+cp -r "$model/moz-extension+++$id" "$storage/"
+[ -z "${GATHERD_SEED_STOP:-}" ] || exit 9
+# Last, and in one step: its presence is what says this is done.
+printf 'user_pref("extensions.webextensions.uuids", "{\\"%s\\":\\"%s\\"}");\n' "$addon" "$id" > "$profile/prefs.js.part"
+mv "$profile/prefs.js.part" "$profile/prefs.js"
+echo "seeded $profile"

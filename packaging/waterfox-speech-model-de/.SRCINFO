@@ -1,0 +1,14 @@
+pkgbase = waterfox-speech-model-de
+	pkgdesc = German speech model for the Speech Recognition Polyfill, unpacked for Waterfox
+	pkgver = 0.15_1.7.0
+	pkgrel = 1
+	url = https://alphacephei.com/vosk/models
+	arch = any
+	license = Apache-2.0
+	makedepends = waterfox-bin
+	noextract = speech_recognition_polyfill-1.7.0.xpi
+	options = !strip
+	source = speech_recognition_polyfill-1.7.0.xpi::https://addons.mozilla.org/firefox/downloads/file/4889826/speech_recognition_polyfill-1.7.0.xpi
+	sha256sums = 7ded10f85941d48a565bf55e3927b1ee87ff91fc85363e7f68fb0e0b89792417
+
+pkgname = waterfox-speech-model-de

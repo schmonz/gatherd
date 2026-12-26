@@ -1,0 +1,92 @@
+# Maintainer: gatherd (vendored, not submitted to the AUR)
+#
+# The German speech model of the Speech Recognition Polyfill add-on, as the add-on
+# itself unpacks it into a Waterfox profile.
+#
+# Otherwise each new machine starts a browser to fetch it, which peaks at 1G of
+# memory (827M of that an empty Waterfox, measured 2026-12-26), or leaves 46 MB to
+# download in the middle of a lesson. So the fleet's build VM starts the browser,
+# once, and machines copy the files: scripts/gatherd-seed-speech-model.
+#
+# The files belong to an add-on id, which is recorded inside them. Elsewhere it is
+# random per profile. Here it is fixed, and a profile they are copied into has to be
+# given the same one, or the add-on hangs on opening its database.
+pkgname=waterfox-speech-model-de
+_model=vosk-model-small-de-0.15
+_addon=1.7.0
+pkgver=0.15_$_addon
+pkgrel=1
+pkgdesc="German speech model for the Speech Recognition Polyfill, unpacked for Waterfox"
+arch=('any')
+url="https://alphacephei.com/vosk/models"
+license=('Apache-2.0')
+makedepends=('waterfox-bin')
+options=('!strip')
+_id=795e3fdb-aaed-494a-91d7-695ef4586262
+source=("speech_recognition_polyfill-$_addon.xpi::https://addons.mozilla.org/firefox/downloads/file/4889826/speech_recognition_polyfill-$_addon.xpi")
+sha256sums=('7ded10f85941d48a565bf55e3927b1ee87ff91fc85363e7f68fb0e0b89792417')
+noextract=("speech_recognition_polyfill-$_addon.xpi")
+
+# Start Waterfox on a profile until its log has a line matching $2.
+_run_until() {
+    local profile=$1 pattern=$2 pid
+    HOME="$srcdir/home" MOZ_LEGACY_HOME=1 waterfox --headless --no-remote \
+        --profile "$profile" about:blank > "$profile.log" 2>&1 &
+    pid=$!
+    for _ in $(seq 300); do
+        sleep 1
+        grep -q "$pattern" "$profile.log" && break
+        kill -0 $pid 2>/dev/null || break
+    done
+    sleep 5                             # let it finish writing
+    kill $pid 2>/dev/null || true
+    wait $pid 2>/dev/null || true
+    grep -q "$pattern" "$profile.log"
+}
+
+_profile() {
+    local profile=$1 addon='@firefox-speech-polyfill'
+    rm -rf "$profile"
+    mkdir -p "$profile/extensions" "$profile/browser-extension-data/$addon" "$srcdir/home"
+    cp "$srcdir/speech_recognition_polyfill-$_addon.xpi" "$profile/extensions/$addon.xpi"
+    cat > "$profile/browser-extension-data/$addon/storage.js" <<JSON
+{"settings": {"defaults": {"provider": "vosk", "voskModel": "$_model", "language": "de"},
+ "cacheDefaultModel": true, "debugMode": true}}
+JSON
+    cat > "$profile/user.js" <<'JS'
+user_pref("extensions.autoDisableScopes", 0);
+user_pref("extensions.webextensions.ExtensionStorageIDB.enabled", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("devtools.console.stdout.content", true);
+JS
+    printf 'user_pref("extensions.webextensions.uuids", "{\\"%s\\":\\"%s\\"}");\n' \
+        "$addon" "$_id" > "$profile/prefs.js"
+}
+
+build() {
+    _profile "$srcdir/first"
+    _run_until "$srcdir/first" prefetch_vosk_done
+}
+
+# What matters is that the copy works, so try it as a machine will use it.
+check() {
+    _profile "$srcdir/second"
+    mkdir -p "$srcdir/second/storage/default"
+    _copy "$srcdir/second/storage/default"
+    _run_until "$srcdir/second" prefetch_vosk_done
+    ! grep -q '"extracting ' "$srcdir/second.log"
+}
+
+_copy() {
+    local from="$srcdir/first/storage/default/moz-extension+++$_id"
+    mkdir -p "$1/moz-extension+++$_id"
+    cp -r "$from/.metadata-v2" "$from/idb" "$1/moz-extension+++$_id/"
+}
+
+package() {
+    local to="$pkgdir/usr/share/$pkgname"
+    mkdir -p "$to"
+    _copy "$to"
+    echo "$_id" > "$to/addon-id"
+    chmod -R u=rwX,go=rX "$to"
+}

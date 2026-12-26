@@ -207,9 +207,15 @@ no_builds() { # replace every build tool with something that tells on whoever ru
 
 built_something() { in_vm 'cat /var/log/built; test -s /var/log/built'; }
 
+old_package() { # install an empty version 0 of a package
+    in_vm "rm -rf /tmp/old && mkdir /tmp/old && cd /tmp/old &&
+        printf 'pkgname = $1\npkgbase = $1\npkgver = 0-1\npkgdesc = t\nurl = t\nbuilddate = 1\npackager = t\nsize = 1\narch = any\n' > .PKGINFO &&
+        bsdtar --zstd -cf ../$1-0-1-any.pkg.tar.zst .PKGINFO && pacman -Udd --noconfirm ../$1-0-1-any.pkg.tar.zst" >/dev/null 2>&1
+}
+
 fleet_complete() {
     in_vm 'pacman -Sl gatherd-fleet | grep -v installed; ! pacman -Sl gatherd-fleet | grep -qv installed &&
-        [ "$(pacman -Sl gatherd-fleet | wc -l)" -ge 30 ]'
+        [ "$(pacman -Sl gatherd-fleet | wc -l)" -ge 25 ]'
 }
 
 only_the_fleet_failed() {
@@ -252,6 +258,7 @@ scenario_home() { # the fleet repo within reach
     assert "CORE converges" core
     assert "REST converges" rest
     assert "every fleet package is here" fleet_complete
+    refute "nor any app nobody asked for" in_vm 'pacman -Qq zoom teams-for-linux-bin jetbrains-toolbox openai-codex-bin antigravity-cli paseo-bin 2>/dev/null'
     refute "nothing was built" built_something
     assert "the speech model is in place, and no browser was started for it" in_vm \
         'cd /home/tester/.local/share/ice/waterfox-profiles/Duolingo && [ "$(du -sm storage | cut -f1)" -gt 40 ] && [ ! -e cache2 ]'
@@ -261,6 +268,9 @@ scenario_home() { # the fleet repo within reach
     assert "changes nothing" unchanged core
     assert "REST again" rest_again
     assert "changes nothing" unchanged rest
+    assert "asking for an app" in_vm '/home/tester/.local/bin/gatherd-opt-in zoom'
+    assert "brings it" within 900 'pacman -Q zoom 2>/dev/null && [ -e /etc/gatherd/async-complete ]'
+    refute "and no other" in_vm 'pacman -Qq teams-for-linux-bin jetbrains-toolbox openai-codex-bin antigravity-cli paseo-bin 2>/dev/null'
 }
 
 scenario_unreachable() { # the internet, but no fleet: a hotel before Tailscale
@@ -492,6 +502,8 @@ PY
     assert "it has the old repository, with packages in it" in_vm \
         'pacman -Sl gatherd-aur | grep -q "cmd-polkit-git.*installed"'
     in_vm 'pacman -Q' > "$RUN/had"
+    # Teams as it used to come, or enough of it.
+    old_package teams-for-linux-electron-bin
     in_vm rm -rf /usr/local/lib/gatherd
     deploy "$REPO"
     # It pulls this away from home, where there is no fleet to be had.
@@ -509,11 +521,14 @@ PY
     in_vm 'pacman -Qq' > "$RUN/has"
     assert "no package was lost" test -z "$(cut -d' ' -f1 "$RUN/had" | sort | comm -23 - <(sort "$RUN/has") | grep -vxE 'firefox|claude-usage-waybar')"
     assert "every fleet package is here" fleet_complete
+    assert "the old Teams became the new one, for good" in_vm \
+        'pacman -Q teams-for-linux-bin && ! pacman -Q teams-for-linux-electron-bin 2>/dev/null && [ -e /etc/gatherd/opt-in/teams ]'
+    refute "and no other optional app came with it" in_vm 'pacman -Qq zoom jetbrains-toolbox openai-codex-bin antigravity-cli paseo-bin 2>/dev/null'
     assert "the machine is healthy" healthy
     assert "pacman can upgrade everything" in_vm 'pacman -Syu --noconfirm >/dev/null'
     # An older titools than the fleet's, from nowhere.
-    in_vm 'cd /tmp && mkdir old && cd old && printf "pkgname = titools\npkgbase = titools\npkgver = 0-1\npkgdesc = t\nurl = t\nbuilddate = 1\npackager = t\nsize = 1\narch = any\n" > .PKGINFO &&
-        bsdtar --zstd -cf ../titools-0-1-any.pkg.tar.zst .PKGINFO && pacman -Rdd --noconfirm titools && pacman -Udd --noconfirm ../titools-0-1-any.pkg.tar.zst' >/dev/null 2>&1
+    in_vm 'pacman -Rdd --noconfirm titools' >/dev/null 2>&1
+    old_package titools
     assert "arch-update's checker offers fleet upgrades" in_vm 'su - tester -c checkupdates | grep "^titools 0-1 ->"'
 }
 

@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Choose the large or unusual apps this machine should have.
+
+They are left off a new machine because together they are over a third of what one
+downloads. A machine that has one already keeps it.
+
+Usage: gatherd-opt-in              list them
+       gatherd-opt-in NAME...      install them
+
+Remembered in /etc/gatherd/opt-in, so per machine, and until it is repaved. To
+change your mind, delete the file there and remove the package. The next converge
+stops downloading it.
+"""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+SHELF = Path(os.environ.get('GATHERD_OPT_IN_DIR', '/etc/gatherd/opt-in'))
+SENTINEL = os.environ.get('GATHERD_ASYNC_SENTINEL', '/etc/gatherd/async-complete')
+VARS = Path(__file__).resolve().parent.parent / 'group_vars/all/main.yml'
+
+
+def main():
+    known = yaml.safe_load(VARS.read_text())
+    choices = {**known['opt_in_apps'], 'mavernix': known['aur_slow_mavernix_packages']}
+    names = sys.argv[1:]
+    if not names:
+        installed = set(subprocess.run(['pacman', '-Qq'], capture_output=True, text=True, check=True).stdout.split())
+        for name, packages in choices.items():
+            here = [package for package in packages if package in installed]
+            note = ''
+            if len(here) < len(packages):
+                if (SHELF / name).exists():
+                    note = '  (asked for, not here yet)'
+                elif here:
+                    note = f'  (only {", ".join(here)} here)'
+            print(f"[{'x' if len(here) == len(packages) else ' '}] {name:12} {', '.join(packages)}{note}")
+        return 0
+    unknown = [name for name in names if name not in choices]
+    if unknown:
+        print(f'gatherd-opt-in: no such choice: {", ".join(unknown)}. There is: {", ".join(choices)}', file=sys.stderr)
+        return 2
+    subprocess.run(['sudo', 'mkdir', '-p', str(SHELF)], check=True)
+    subprocess.run(['sudo', 'touch', *(str(SHELF / name) for name in names)], check=True)
+    # One that is under way may have chosen its packages already, and will say it
+    # has finished when it ends.
+    if subprocess.run(['systemctl', 'is-active', '--quiet', 'gatherd-async.service'], check=False).returncode == 0:
+        print('Noted, but gatherd is busy. When it has finished, run this again.')
+        return 0
+    # REST does nothing on a machine it has finished with, unless told otherwise.
+    subprocess.run(['sudo', 'rm', '-f', SENTINEL], check=True)
+    subprocess.run(['sudo', 'systemctl', 'start', '--no-block', 'gatherd-async.service'], check=True)
+    print('gatherd is running in the background, and installs it if pet-power-plant can be reached.\n'
+          'gatherd-opt-in shows when it is here. To watch: journalctl -fu gatherd-async')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as failure:
+        sys.exit(f'gatherd-opt-in: {" ".join(failure.cmd)} failed')

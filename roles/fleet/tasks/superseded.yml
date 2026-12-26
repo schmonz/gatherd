@@ -18,23 +18,53 @@
   failed_when: false
   when: "'claude-desktop' in _fleet_offered.stdout_lines"
 
-- name: Remove the system-Electron Slack and Teams and the Electrons they pulled in
-  # slack-desktop conflicts with slack-electron, and teams-for-linux-bin with
-  # teams-for-linux-electron-bin, so --noconfirm would fail the install below
-  # just as it did for claude-desktop-bin. electron43, electron44 and asar
-  # were declared only for those two, so once they go nothing requires them.
-  # Machines converged before the switch carry all five; a fresh repave
-  # never installs them.
+- name: Remove the system-Electron Slack
+  # slack-desktop conflicts with slack-electron, so --noconfirm would fail the
+  # install just as it did for claude-desktop-bin. Machines converged before the
+  # switch carry it; a fresh repave never installs it.
+  community.general.pacman:
+    name: slack-electron
+    state: absent
+  failed_when: false
+  when: "'slack-desktop' in _fleet_offered.stdout_lines"
+
+# The old Teams is the only sign that this machine wants Teams. Without this, a
+# run cut short between its removal and the new one's arrival would lose it.
+- name: Remember that this machine has Teams
+  when: "'teams-for-linux-electron-bin' in _installed.stdout_lines"
+  block:
+    - name: Create the opt-in directory
+      ansible.builtin.file:
+        path: "{{ opt_in_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Ask for Teams
+      ansible.builtin.copy:
+        content: ''
+        dest: "{{ opt_in_dir }}/teams"
+        mode: '0644'
+
+- name: Remove the system-Electron Teams
+  # The same for teams-for-linux-bin. Apart from Slack, because a machine
+  # without Teams is never offered it.
+  community.general.pacman:
+    name: teams-for-linux-electron-bin
+    state: absent
+  failed_when: false
+  when: "'teams-for-linux-bin' in _fleet_offered.stdout_lines"
+
+- name: Remove the Electrons that Slack and Teams pulled in
+  # Declared only for those two. While either is still here, pacman refuses, and
+  # the next run tries again.
   community.general.pacman:
     name:
-      - slack-electron
-      - teams-for-linux-electron-bin
       - electron43
       - electron44
       - asar
     state: absent
   failed_when: false
-  when: "['slack-desktop', 'teams-for-linux-bin'] | difference(_fleet_offered.stdout_lines) | length == 0"
+  when: "'slack-desktop' in _fleet_offered.stdout_lines"
 
 - name: Remove the deprecated claude-cowork-service
   # Its maintainer retired it once Anthropic's own Linux build of Claude

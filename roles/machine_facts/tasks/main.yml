@@ -267,11 +267,11 @@
 # Mavernix is an alternate session for machines that can afford Wayfire,
 # Quickshell and their effects. Never the default: gatherd has to install and
 # reconverge on old, small machines, so a machine opts in by hand with
-# `touch /etc/gatherd/opt-in/mavernix`. Removing the file stops the build but
+# `gatherd-opt-in mavernix`. Removing the file stops the build but
 # does not uninstall anything.
 - name: Stat the Mavernix opt-in marker
   ansible.builtin.stat:
-    path: /etc/gatherd/opt-in/mavernix
+    path: "{{ opt_in_dir }}/mavernix"
   register: _mavernix_opt_in
 
 - name: Detect want_mavernix

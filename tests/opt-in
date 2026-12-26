@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Tests for gatherd-opt-in, and for how the fleet role chooses opt-in apps.
+
+The choice is made by the role's own tasks, run by Ansible against stubbed facts,
+because the expression is the part that could be wrong.
+
+Usage: tests/opt-in
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+passed = failed = 0
+work = tempfile.TemporaryDirectory()
+at = Path(work.name)
+OPTIONAL = {'zoom', 'jetbrains-toolbox', 'teams-for-linux-bin', 'openai-codex-bin', 'antigravity-cli', 'paseo-bin'}
+
+
+def check(what, ok, detail=''):
+    global passed, failed
+    passed, failed = passed + bool(ok), failed + (not ok)
+    print('ok  ' if ok else 'FAIL', what, '' if ok else str(detail)[-900:])
+
+
+tasks = yaml.safe_load((REPO / 'roles/fleet/tasks/main.yml').read_text())
+upto = next(i for i, task in enumerate(tasks) if 'fleet_wanted' in (task.get('ansible.builtin.set_fact') or {}))
+facts = yaml.safe_load((REPO / 'roles/machine_facts/defaults/main.yml').read_text())
+(at / 'play.yml').write_text(yaml.safe_dump([{
+    'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
+    'vars_files': [str(REPO / 'group_vars/all/main.yml')],
+    'tasks': tasks[:upto + 1] + [{'ansible.builtin.copy': {'dest': str(at / 'wanted'), 'content': '{{ fleet_wanted | to_json }}'}}]}]))
+(at / 'bin').mkdir()
+
+
+def wanted(installed='', markers=''):
+    pacman = at / 'bin/pacman'
+    pacman.write_text('#!/bin/sh\necho bash %s | tr " " "\\n"\n' % installed)
+    pacman.chmod(0o755)
+    shelf = Path(tempfile.mkdtemp(dir=at))
+    for name in markers.split():
+        (shelf / name).touch()
+    done = subprocess.run(['ansible-playbook', '-i', 'localhost,', '-e', json.dumps({**facts, 'opt_in_dir': str(shelf)}),
+                           str(at / 'play.yml')], capture_output=True, text=True,
+                          env={**os.environ, 'PATH': f"{at / 'bin'}:{os.environ['PATH']}"})
+    if done.returncode:
+        print(done.stdout[-1500:], done.stderr[-500:])
+        return set()
+    return set(json.loads((at / 'wanted').read_text()))
+
+
+got = wanted()
+check('a new machine gets none of them', got and not got & OPTIONAL, got & OPTIONAL)
+check('and everything else', {'slack-desktop', 'claude-desktop', '1password'} <= got)
+check('asking for one brings one', wanted(markers='zoom') & OPTIONAL == {'zoom'})
+check('asking for a group brings the group', wanted(markers='ai-agents') & OPTIONAL == {'openai-codex-bin', 'antigravity-cli', 'paseo-bin'})
+check('a machine that has some keeps being offered those', wanted(installed='paseo-bin zoom') & OPTIONAL == {'paseo-bin', 'zoom'})
+check('the old Teams counts as having Teams', wanted(installed='teams-for-linux-electron-bin') & OPTIONAL == {'teams-for-linux-bin'})
+check('a marker for something else is no trouble', not wanted(markers='mavernix nonsense') & OPTIONAL)
+
+# The old Teams is the only sign that a machine wants Teams, so that has to be
+# written down before it is removed, in case the new one does not make it.
+superseded = yaml.safe_load((REPO / 'roles/fleet/tasks/superseded.yml').read_text())
+names = [task['name'] for task in superseded]
+before = names[:names.index('Remove the system-Electron Teams')]
+remember = [task for task in superseded if task['name'].startswith('Remember')]
+
+
+def remembered(installed, offered):
+    shelf = Path(tempfile.mkdtemp(dir=at)) / 'gatherd/opt-in'
+    shelf.parent.mkdir()
+    (at / 'remember.yml').write_text(yaml.safe_dump([{
+        'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
+        'vars': {'opt_in_dir': str(shelf), '_installed': {'stdout_lines': installed}, '_fleet_offered': {'stdout_lines': offered}},
+        'tasks': remember}]))
+    subprocess.run(['ansible-playbook', '-i', 'localhost,', str(at / 'remember.yml')], capture_output=True, check=True)
+    return (shelf / 'teams').exists()
+
+
+check('having Teams is written down before the old one goes', remember and all(task['name'] in before for task in remember)
+      and remembered(['teams-for-linux-electron-bin'], ['teams-for-linux-bin']))
+check('and not on a machine without it', not remembered(['bash'], ['teams-for-linux-bin']))
+
+# The command.
+shelf = at / 'etc/opt-in'
+sudo = at / 'bin/sudo'
+sudo.write_text('#!/bin/sh\nexec "$@"\n')
+systemctl = at / 'bin/systemctl'
+systemctl.write_text(f'#!/bin/sh\ncase "$1" in is-active) test -e {at}/running ;; *) echo "$*" >> {at}/calls ;; esac\n')
+for stub in (sudo, systemctl):
+    stub.chmod(0o755)
+sentinel = at / 'async-complete'
+sentinel.write_text('x')
+
+
+def run(*args):
+    (at / 'calls').write_text('')
+    done = subprocess.run([str(REPO / 'scripts/gatherd-opt-in'), *args], capture_output=True, text=True,
+                          env={**os.environ, 'PATH': f"{at / 'bin'}:{os.environ['PATH']}", 'GATHERD_OPT_IN_DIR': str(shelf),
+                               'GATHERD_ASYNC_SENTINEL': str(sentinel)})
+    return done, (at / 'calls').read_text()
+
+
+done, calls = run()
+check('alone, it lists what there is', done.returncode == 0 and all(n in done.stdout for n in ('zoom', 'jetbrains', 'teams', 'ai-agents', 'mavernix')), done)
+check('and does nothing', not calls and not shelf.exists() and sentinel.exists())
+done, calls = run('zoom')
+check('with a name, it marks it', (shelf / 'zoom').exists(), done)
+check('and has REST run again, though it had finished', not sentinel.exists() and 'start' in calls and 'gatherd-async.service' in calls, calls)
+check('it is not listed as here before it is', '[ ] zoom' in run()[0].stdout and 'not here yet' in run()[0].stdout, run()[0].stdout)
+(at / 'bin/pacman').write_text('#!/bin/sh\necho zoom; echo paseo-bin\n')
+listing = {line[4:].split()[0]: line for line in run()[0].stdout.splitlines()}
+check('and is once it is', listing['zoom'].startswith('[x]') and 'yet' not in listing['zoom'] and listing['teams'].startswith('[ ]'), listing)
+check('part of a group is not the group', listing['ai-agents'].startswith('[ ]') and 'only paseo-bin' in listing['ai-agents'], listing)
+(at / 'bin/pacman').write_text('#!/bin/sh\necho teams-for-linux-bin\n')
+check('an app that is here without being asked for is listed as here', '[x] teams' in run()[0].stdout, run()[0].stdout)
+sentinel.write_text('x')
+(at / 'running').touch()
+done, calls = run('jetbrains')
+check('during a converge, it is marked, and the person is told to ask again after',
+      done.returncode == 0 and (shelf / 'jetbrains').exists() and not calls and sentinel.exists() and 'again' in done.stdout, done)
+(at / 'running').unlink()
+(at / 'link').symlink_to(REPO / 'scripts/gatherd-opt-in')
+check('it works through a symlink', 'zoom' in subprocess.run([str(at / 'link')], capture_output=True, text=True).stdout)
+done, calls = run('zoom', 'nonsense')
+check('a name it does not know is refused, with nothing done', done.returncode != 0 and not calls and sentinel.exists() and not (shelf / 'nonsense').exists(), done)
+print(f'\n{passed} passed, {failed} failed')
+sys.exit(failed != 0)

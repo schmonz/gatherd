@@ -7,10 +7,10 @@ installed before the next is built, so a package goes after whatever it needs.
 
 On a machine, roles/fleet/tasks/main.yml chooses from the same vars. So this
 checks that it mentions every one of them, or a package would be built every
-night and never installed; that no other task installs one of those packages,
-because it would fail the whole tier on a machine that cannot reach the fleet;
-and that packaging/*/.SRCINFO matches its PKGBUILD, because the builder reads
-versions out of it.
+night and never installed; that every opt-in app can be asked for; that no other
+task installs one of those packages, because it would fail the whole tier on a
+machine that cannot reach the fleet; and that packaging/*/.SRCINFO matches its
+PKGBUILD, because the builder reads versions out of it.
 
 Usage: gatherd-check-fleet-packages [--list|--official] [repo-root]
        (default)    exit 0 clean, 1 on violations
@@ -105,6 +105,12 @@ def check(root, gv, installed, unreached):
     problems = [unreached] if unreached else []
     problems += [f'{FLEET_ROLE} never mentions {var}, so nothing installs it'
                 for var in playbooks.fleet_vars(gv) if not re.search(rf'\b{var}\b', text)]
+    can_ask = {name for names in (gv.get('opt_in_apps') or {}).values() for name in names}
+    optional = set(gv.get('aur_opt_in_packages') or [])
+    problems += [f'{name} is in aur_opt_in_packages, but nothing in opt_in_apps brings it'
+                 for name in sorted(optional - can_ask)]
+    problems += [f'{name} is in opt_in_apps, but not in aur_opt_in_packages'
+                 for name in sorted(can_ask - optional)]
     problems += [f'{name} comes from the fleet, but another task installs it directly'
                  for _, name in listed if name in installed]
     problems += filter(None, (stale_srcinfo(root, name)

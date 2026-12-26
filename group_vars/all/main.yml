@@ -279,8 +279,6 @@ aur_slow_packages:
   # stopped at electron44, so the upgrade could not build. See CLAUDE.md
   # ("Electron").
   - slack-desktop
-  - zoom
-  - teams-for-linux-bin
   # writing
   - dawn-writer-bin
   # AI tools (the Electron desktop app runs on any CPU; the native
@@ -289,13 +287,26 @@ aur_slow_packages:
   # Anthropic's official .deb and declares conflicts=(claude claude-desktop-bin),
   # so it is the replacement rather than a fork.
   - claude-desktop
+
+# Built like the rest, installed only where asked for, with `gatherd-opt-in`, or
+# where they already are. 1.25 GB to download between them (2026-12-26), a third of
+# what a new machine fetches, and most machines need none.
+aur_opt_in_packages:
+  - zoom
+  - teams-for-linux-bin
+  - jetbrains-toolbox
   - openai-codex-bin
   - antigravity-cli
   # One window over Claude Code, Codex and OpenCode sessions. -bin bundles its
   # own Electron (no electronNN in its depends), as CLAUDE.md requires.
   - paseo-bin
-  # IDE manager
-  - jetbrains-toolbox
+# What a person asks for, and what that brings.
+opt_in_apps:
+  zoom: [zoom]
+  teams: [teams-for-linux-bin]
+  jetbrains: [jetbrains-toolbox]
+  ai-agents: [openai-codex-bin, antigravity-cli, paseo-bin]
+opt_in_dir: /etc/gatherd/opt-in
 
 # Same, but SIGILLs on pre-AVX CPUs — gated on has_avx.
 aur_slow_avx_packages:

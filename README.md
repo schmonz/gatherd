@@ -38,7 +38,8 @@ Everything hardware-specific is autodetected per machine (see below), so an unte
 
 ## Which customizations?
 
-- **Apps**: 1Password, Helium browser (default), Tailscale, Private Internet Access VPN, LocalSend, Vesktop (Discord), Signal, Slack, Zoom, Teams, LibreOffice/AbiWord, Apostrophe + Dawn (writing), rclone, JetBrains Toolbox, Claude Code + Desktop + Cowork, btop, tmux, tig, etckeeper, fastfetch, glow, the_silver_searcher, github-cli, qemu, and more
+- **Apps**: 1Password, Helium browser (default), Tailscale, Private Internet Access VPN, LocalSend, Vesktop (Discord), Signal, Slack, LibreOffice/AbiWord, Apostrophe + Dawn (writing), rclone, Claude Code + Desktop + Cowork, btop, tmux, tig, etckeeper, fastfetch, glow, the_silver_searcher, github-cli, qemu, and more
+- **Apps on request**, because they are large and most machines don't need them: Zoom, Teams, JetBrains Toolbox, and Codex + Antigravity + Paseo. `gatherd-opt-in` lists them, and `gatherd-opt-in zoom` installs one. A machine that already has one keeps it
 - **Web apps**: a shelf of LLM chats installed as standalone Helium web apps (ChatGPT, Gemini, Grok, Perplexity, DeepSeek, Copilot, Le Chat, Meta AI, HuggingChat, Poe, Lumo)
 - **System**: Tailscale with DNS push and firewall; PIA VPN; CUPS printing; etckeeper for `/etc`; fastest-mirror sorting; Sway autologin via greetd; Timeshift BTRFS snapshots (hourly + pre-upgrade autosnap); TLP power management; fingerprint auth for `sudo`; `arch-update`; NFS client (autofs over Tailscale); firmware updates via fwupd
 - **Desktop**: macOS-style keyboard layout; Helium replaces Firefox as default browser; gtklock screen locker; custom swayidle; waybar shows btop CPU/mem and an mpris media widget; 1Password, Tailscale, and LocalSend autostarted by a session-lifetime supervisor that reaps the whole helper cohort cleanly on logout; gnome-keyring unlocked at login; git/ssh wired to the 1Password SSH agent; `pbcopy`/`pbpaste` wrappers via `wl-copy`/`wl-paste`; wallpaper, lock screen, and GRUB menu share one managed background
@@ -56,4 +57,4 @@ Compiling and repackaging AUR software is too much for the machines gatherd is m
 
 ## After install
 
-A handful of apps still need a one-time interactive sign-in (1Password, Tailscale, Claude, JetBrains, Zoom, iCloud via rclone). On each login gatherd regenerates a personalized post-setup notes file listing exactly which of those steps are still outstanding on this machine, plus a verification checklist — it doubles as the playbook's living test suite for a fresh repave.
+A handful of apps still need a one-time interactive sign-in (1Password, Tailscale, Claude, iCloud via rclone). On each login gatherd regenerates a personalized post-setup notes file listing exactly which of those steps are still outstanding on this machine, plus a verification checklist — it doubles as the playbook's living test suite for a fresh repave.

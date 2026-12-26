@@ -146,6 +146,10 @@ named in `roles/fleet/tasks/main.yml`; `scripts/gatherd-check-fleet-packages` ho
 you to that. It reaches machines after the next nightly build, or at once with
 `systemctl --user start gatherd-fleet.service` on pet-power-plant.
 
+**A large app most machines don't need** goes in `aur_opt_in_packages`, and under a
+name in `opt_in_apps`. The fleet builds it like the rest, and `gatherd-opt-in <name>`
+installs it. A machine that has it already counts as having asked.
+
 **To configure one,** add the task to `roles/fleet/tasks/configure.yml`, with
 `when: "'<package>' not in fleet_absent"`.
 

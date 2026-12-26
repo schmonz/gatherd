@@ -487,7 +487,7 @@ section_verify() {
     verify_li 'The converge says where its time went: `journalctl -u gatherd-async.service | grep -A12 "TASKS RECAP"` lists the slowest tasks, longest first, with no `Skipping callback plugin` warning anywhere above it.'
     verify_li 'Nothing is unaccounted for: `/usr/local/lib/gatherd/scripts/gatherd-assert-packages-declared; echo $?` prints `0`. Then `sudo pacman -S --asexplicit --noconfirm cowsay`, log out and in: the Packages section names cowsay. `sudo pacman -Rs cowsay`.'
     verify_li 'Helium uses Qt6: quit and relaunch Helium; it comes up dark, and `grep -ls libqt6_shim /proc/[0-9]*/maps` prints at least one path.'
-    verify_li 'Mavernix on an opt-in machine: `sudo touch /etc/gatherd/opt-in/mavernix`, `sudo systemctl start gatherd-async.service`; ReGreet offers Mavernix, it logs in (upright and at the Sway scale on the MiniBook X), and sway is still the default.'
+    verify_li 'Mavernix on an opt-in machine: `gatherd-opt-in mavernix`; ReGreet offers Mavernix, it logs in (upright and at the Sway scale on the MiniBook X), and sway is still the default.'
     verify_li 'TI-84 backup tools are installed and talk to the calculator: `tiget --help` runs, and with the calculator plugged in, `ti84-fetch-all` in backup-taavi-ti84 fetches without sudo.'
     verify_li 'AI usage in the bar: one 󰧑 icon+bar per signed-in provider between the idle inhibitor and CPU, no Claude starburst; hover shows each 5h figure, orange/red tracks 7d; click opens the TUI in foot.'
     verify_li 'Bar meters have no `%` and sit closer together: CPU, memory, brightness, volume, battery show bare numbers; their tooltips still say `%`.'
@@ -497,8 +497,9 @@ section_verify() {
     verify_li 'Repaved with a GATHERD stick on a slow network: `journalctl -u gatherd-async | grep gatherd-stick` says it was used, and the desktop was complete in well under an hour.'
     verify_li 'On the T60 and the MacBook Air, `/usr/local/lib/gatherd/scripts/gatherd-measure-converge` after a repave shows CORE and REST each in minutes, and no task over a minute but the package installs.'
     verify_li 'On a new machine, a Duolingo speaking exercise works without the add-on announcing a model download. The first launch also opens two add-on setup tabs, which can be closed.'
+    verify_li 'A new machine has no Zoom, Teams, JetBrains Toolbox, Codex, Antigravity or Paseo. `gatherd-opt-in` lists them, and `gatherd-opt-in zoom` installs Zoom within a few minutes.'
     verify_li 'On a Mac with a BCM4360, WiFi works at the first boot, with no cable.'
-    verify_li 'Paseo is reachable across the fleet: from another fleet machine, `nc -vz <this machine> 6767` succeeds.'
+    verify_li 'Paseo is reachable across the fleet, once `gatherd-opt-in ai-agents` has installed it: from another fleet machine, `nc -vz <this machine> 6767` succeeds.'
 }
 
 # ---------------------------------------------------------------------------

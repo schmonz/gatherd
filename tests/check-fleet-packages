@@ -115,6 +115,18 @@ fixture <<'TASKS'
 TASKS
 rc "--official refuses an install it cannot read" 2 --official "$WORK"
 
+fixture <<'TASKS'
+    - name: Nothing much
+      ansible.builtin.command: "true"
+TASKS
+role 'aur_packages + vendored_packages + vendored_slow_packages + aur_opt_in_packages'
+printf 'aur_opt_in_packages: [big]\nopt_in_apps: {big: [big]}\n' >> "$WORK/group_vars/all/main.yml"
+rc "an app that can be asked for exits 0" 0 "$WORK"
+sed -i 's/^opt_in_apps.*/opt_in_apps: {big: [bgi]}/' "$WORK/group_vars/all/main.yml"
+rc "one that cannot, exits 1" 1 "$WORK"
+names "and is named" 'big is in aur_opt_in_packages'
+names "as is a name for nothing" 'bgi is in opt_in_apps'
+
 rm "$WORK/group_vars/all/main.yml"
 rc "no package lists at all exits 2" 2 "$WORK"
 rc "an unknown option exits 2" 2 --bogus "$REPO"

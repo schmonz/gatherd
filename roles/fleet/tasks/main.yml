@@ -8,6 +8,17 @@
 # configures one asks it first, and the run as a whole reports them and is tried
 # again when a source turns up (scripts/gatherd-retry-rest).
 
+- name: List what is installed already
+  ansible.builtin.command: pacman -Qq
+  register: _installed
+  changed_when: false
+
+- name: Look for the apps this machine was asked to have
+  ansible.builtin.stat:
+    path: "{{ opt_in_dir }}/{{ item }}"
+  loop: "{{ opt_in_apps | list }}"
+  register: _opt_in_markers
+
 # Every aur_* and vendored* list appears here; gatherd-check-fleet-packages holds
 # this to that, and holds every other task to installing none of them.
 - name: Choose this machine's fleet packages
@@ -16,6 +27,7 @@
       {{ vendored_packages + aur_packages + aur_slow_packages
          + aur_ti_base_packages + aur_ti_files_packages + aur_ti_calcs_packages
          + vendored_slow_packages
+         + (aur_opt_in_packages | select('in', opted_in) | list)
          + (aur_slow_avx_packages if has_avx else [])
          + (aur_slow_mavernix_packages if want_mavernix else [])
          + (aur_ambient_light_packages if has_screen_backlight or has_kbd_backlight else [])
@@ -23,6 +35,13 @@
          + (aur_thinkpad_packages if has_thinkpad_hardware else [])
          + (aur_facetimehd_packages if has_facetimehd else [])
          + (aur_fingerprint_packages if has_fingerprint_reader else []) }}
+  vars:
+    # Having one counts as asking for it, or it would stop being upgraded.
+    opted_in: >-
+      {{ (_opt_in_markers.results | selectattr('stat.exists') | map(attribute='item')
+          | map('extract', opt_in_apps) | flatten)
+         + _installed.stdout_lines
+         + (['teams-for-linux-bin'] if 'teams-for-linux-electron-bin' in _installed.stdout_lines else []) }}
 
 # So that a failure from here on reads as "none of them", not as an undefined
 # variable in every tier that asks.

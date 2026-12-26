@@ -37,7 +37,7 @@ import yaml
 
 ELECTRON = re.compile(r'^electron\d*(?:[<>=].*)?$')
 AUR_RPC = os.environ.get('AUR_LOCATION', 'https://aur.archlinux.org') + '/rpc/v5/info'
-OWN_REPO = 'gatherd-aur'
+OWN_REPO = 'gatherd-fleet'
 
 
 class CannotRun(Exception):

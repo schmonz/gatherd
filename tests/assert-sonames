@@ -144,12 +144,12 @@ db() {
     _name=$1; shift
     _dir=$WORK/db-$_name
     mkdir -p "$_dir/owned"
-    : > "$_dir/installed"; : > "$_dir/foreign"; : > "$_dir/members.gatherd-aur"
+    : > "$_dir/installed"; : > "$_dir/foreign"; : > "$_dir/members.gatherd-fleet"
     for _p in "$@"; do
         echo "$_p" >> "$_dir/installed"
         case " ${GATHERD_TEST_FOREIGN:-} " in
             *" $_p "*) echo "$_p" >> "$_dir/foreign" ;;
-            *)         echo "$_p" >> "$_dir/members.gatherd-aur" ;;
+            *)         echo "$_p" >> "$_dir/members.gatherd-fleet" ;;
         esac
         cp "$WORK/owned/$_p" "$_dir/owned/$_p"
     done

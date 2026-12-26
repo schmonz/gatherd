@@ -1,0 +1,35 @@
+#!/bin/sh
+# Build and install one AUR or vendored package on this machine.
+#
+# The way out when pet-power-plant cannot be reached and one package cannot wait.
+# Everything else about gatherd avoids this, because it is slow and heavy on the
+# machines gatherd is for, so it needs a person at a terminal, and
+# gatherd-check-no-builds keeps it out of the playbooks.
+#
+# The next upgrade from the fleet replaces what this installs.
+#
+# Usage: gatherd-build-locally <package>
+set -eu
+
+gatherd_home="${GATHERD_HOME:-/usr/local/lib/gatherd}"
+
+[ $# -eq 1 ] || { echo "usage: ${0##*/} <package>" >&2; exit 2; }
+case "$1" in
+*[!a-zA-Z0-9@._+-]* | [.-]*) echo "${0##*/}: '$1' is not a package name" >&2; exit 2 ;;
+esac
+[ -t 0 ] || { echo "${0##*/}: run this from a terminal; it asks questions" >&2; exit 2; }
+[ "$(id -u)" -ne 0 ] || { echo "${0##*/}: run this as yourself; it uses sudo when it must" >&2; exit 2; }
+
+work="${XDG_CACHE_HOME:-$HOME/.cache}/gatherd/build-locally/$1"
+rm -rf "$work"
+mkdir -p "${work%/*}"
+if [ -d "$gatherd_home/packaging/$1" ]; then
+    cp -r "$gatherd_home/packaging/$1" "$work"
+else
+    # The AUR answers for a name it does not have with an empty repository.
+    git clone --depth 1 "https://aur.archlinux.org/$1.git" "$work"
+fi
+[ -f "$work/PKGBUILD" ] || { echo "${0##*/}: the AUR has no package called $1" >&2; exit 1; }
+
+cd "$work"
+makepkg -si --cleanbuild --skippgpcheck

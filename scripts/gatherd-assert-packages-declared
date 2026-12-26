@@ -14,10 +14,8 @@ nowayprompt, which is explicitly installed with `Required By : None`, and
 `pacman -Qdtq` names nothing at all -- because an explicit install is not an
 orphan. It came off only because a human was told to type `pacman -Rs`.
 
-WHY A THIRD GATE. gatherd-check-aur-deps and gatherd-assert-aur-deps both read a
-declaration and ask whether it is satisfied. Neither can ask whether a satisfied
-thing is still declared, and on the repo as of faf799b there is nothing left in
-the tree to find -- the stray exists only on the machine. Same argument
+WHY IT READS THE MACHINE. On the repo as of faf799b there is nothing left in the
+tree to find -- the stray exists only on the machine. Same argument
 gatherd-assert-sonames makes for itself, a different machine-side question: not
 "can it load" but "is it accounted for".
 
@@ -26,19 +24,19 @@ turn a green machine red, and the fix is to declare what it names.
 
 Exit 0 clean, 1 with each stray named, 2 could not run.
 """
-import importlib.util
 import os
 import platform
 import re
 import subprocess
 import sys
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
+
+import gatherd_playbooks as playbooks
 
 VIOLATION = 1
 CANNOT_RUN = 2
 
-# Walked in addition to gatherd-check-aur-deps' own ENTRY_POINTS. site-vault.yml
+# Walked in addition to gatherd_playbooks' own ENTRY_POINTS. site-vault.yml
 # installs nothing today (measured: `grep -c community.general.pacman
 # site-vault.yml` is 0, and the one role it names has none either), but a vault
 # task that installed a package would otherwise read as a stray.
@@ -51,7 +49,7 @@ DECLARED_ELSEWHERE = {
     # gatherd's own bootstrap: installed before any playbook exists to declare
     # it. Deliberately NOT added to tests/base-manifest.txt -- counting
     # gatherd's own ansible install as base is what certified
-    # python-cryptography (CLAUDE.md, AUR dependencies).
+    # python-cryptography.
     'ansible': 'postinstall',
 }
 
@@ -84,50 +82,10 @@ INSTALLER_HARDWARE = frozenset({
 })
 
 BARE_VAR = re.compile(r'\{\{\s*(\w+)\s*\}\}')
-# A package built from a vendored PKGBUILD is installed by file path, out of the
-# result registered as _<package>_built (roles/system/tasks/aurutils.yml), so
-# that registered name is the declaration.
-VENDORED = re.compile(r'\{\{\s*_([\w-]+?)_built\.files\[0\]\.path\s*\}\}')
 
 
 class CannotRun(Exception):
     """The check could not look at the machine. Not the same as a clean run."""
-
-
-def aur_deps_module():
-    """gatherd-check-aur-deps as a module, for its playbook walk.
-
-    Imported rather than reimplemented: a second parser would drift from the
-    first, and the first already handles role includes, tasks_from, inherited
-    when: conditions and arch gating. tests/assert-packages-declared pins the
-    names used here so that gate's next refactor fails loudly rather than
-    quietly widening the declared set.
-
-    Taken from beside this script, not from the repo root being checked: the
-    walk is code, and should be the same revision as the code calling it. On a
-    deployed machine the two are the same file anyway.
-
-    spec_from_file_location returns None for a file with no .py extension, so
-    the loader is explicit (measured).
-    """
-    path = Path(__file__).resolve().parent / 'gatherd-check-aur-deps'
-    if not path.is_file():
-        raise CannotRun(f'{path} is missing; this check reads its playbook walk')
-    # The loader's name must be the same string as the spec's, or exec_module
-    # refuses with "loader for <loader name> cannot handle <spec name>".
-    name = 'gatherd_check_aur_deps'
-    spec = importlib.util.spec_from_file_location(
-        name, path, loader=SourceFileLoader(name, str(path)))
-    module = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(module)
-    except Exception as failure:          # noqa: BLE001 -- any import failure is exit 2
-        raise CannotRun(f'cannot import {path}: {failure}') from failure
-    for name in ('load', 'visit', 'names_from', 'ENTRY_POINTS', 'CannotRun'):
-        if not hasattr(module, name):
-            raise CannotRun(f'{path} no longer provides {name}; this check '
-                            'reads its playbook walk and must be updated with it')
-    return module
 
 
 class Names(set):
@@ -150,18 +108,13 @@ def strict_names_from(gv):
     resolve. That is harmless where it was written, which asks whether a
     declaration is satisfied; here a dropped name makes every package behind it
     a stray -- `{{ rest_packages | list }}` alone named 76 (measured). So an
-    unreadable install name is exit 2, as an unreadable build line already is.
-
-    The record rides on the result rather than in shared state because visit()
-    calls this for assert_aur_deps guard targets too, and a guard installs
-    nothing; only an install event's record counts.
+    unreadable install name is exit 2.
     """
     def names_from(value, _gv):
         out = Names()
         for item in ([value] if isinstance(value, str) else (value or [])):
             text = str(item).strip()
             var = BARE_VAR.fullmatch(text)
-            vendored = VENDORED.fullmatch(text)
             if var and var.group(1) in gv:
                 value = gv[var.group(1)]
                 values = [value] if isinstance(value, str) else value
@@ -170,12 +123,6 @@ def strict_names_from(gv):
                     out |= {str(v) for v in values}
                 else:
                     out.unreadable.append(text)
-            elif vendored:
-                # Ansible reads a hyphen in a variable name as subtraction, so
-                # a vendored foo-bar has to register _foo_bar_built. Both
-                # spellings are declared; the one that is not a package is
-                # never installed and costs nothing.
-                out |= {vendored.group(1), vendored.group(1).replace('_', '-')}
             elif literal(text):
                 out.add(text)
             else:
@@ -201,38 +148,30 @@ def declared(root):
     is dropped on x86_64 -- correctly, because its packages are not installed
     there either, so no stray appears.
     """
-    module = aur_deps_module()
     arch = platform.machine()
     try:
-        gv = module.load(root / 'group_vars/all/main.yml')
+        gv = playbooks.load(root / 'group_vars/all/main.yml')
         if not isinstance(gv, dict):
             raise CannotRun(f'{root}/group_vars/all/main.yml is not a mapping '
                             'of variables')
-        module.names_from = strict_names_from(gv)
+        playbooks.names_from = strict_names_from(gv)
 
-        names = set()
+        names = {name for _, name in playbooks.fleet_list(gv)}
         seen = set()
-        for entry in tuple(module.ENTRY_POINTS) + EXTRA_ENTRY_POINTS:
+        for entry in tuple(playbooks.ENTRY_POINTS) + EXTRA_ENTRY_POINTS:
             path = root / entry
             if not path.is_file():
                 continue
             events = []
-            module.visit(root, path, gv, arch, (), seen, events)
-            for kind, payload, *_ in events:
-                if kind == 'install':
-                    if getattr(payload, 'unreadable', None):
-                        raise CannotRun(
-                            f'cannot tell which packages '
-                            f'`{payload.unreadable[0]}` names; a '
-                            'community.general.pacman name: must be a '
-                            'literal, a bare {{ var }} from group_vars, or a '
-                            'vendored {{ _<package>_built.files[0].path }}')
-                    names |= set(payload)
-                elif kind == 'build':
-                    names |= set(payload[2])
-                elif kind == 'unreadable':
-                    raise CannotRun(payload)
-    except module.CannotRun as failure:
+            playbooks.visit(root, path, gv, arch, (), seen, events)
+            for _, payload, _ in events:
+                if payload.unreadable:
+                    raise CannotRun(
+                        f'cannot tell which packages `{payload.unreadable[0]}` '
+                        'names; a community.general.pacman name: must be a '
+                        'literal or a bare {{ var }} from group_vars')
+                names |= payload
+    except playbooks.CannotRun as failure:
         # That module raises its own CannotRun -- load() does, on a malformed
         # group_vars. Letting it through would surface as a traceback and exit 1:
         # this gate reporting a stray because it could not read the repo.

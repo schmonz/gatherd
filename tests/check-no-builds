@@ -1,0 +1,84 @@
+#!/bin/sh
+# Unit tests for gatherd-check-no-builds.
+#
+# Usage: tests/check-no-builds
+set -eu
+
+TESTSDIR="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$TESTSDIR/.." && pwd)"
+GATE="$REPO/scripts/gatherd-check-no-builds"
+PASS=0
+FAIL=0
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/roles/x/tasks" "$WORK/scripts"
+
+ok()  { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; }
+rc() {
+    _d=$1; _want=$2; _root=${3:-$WORK}
+    if "$GATE" "$_root" >"$WORK/out" 2>&1; then _got=0; else _got=$?; fi
+    if [ "$_got" = "$_want" ]; then ok "$_d"; else bad "$_d (want rc=$_want got rc=$_got)"; cat "$WORK/out"; fi
+}
+task() { { printf -- '---\n- name: The task\n'; cat; } > "$WORK/roles/x/tasks/main.yml"; }
+builds() { # <what> then the task's body on stdin
+    task
+    rc "$1 is a build" 1
+    if grep -q 'roles/x/tasks/main.yml: The task' "$WORK/out"; then ok "  and is named"; else bad "  and is named"; cat "$WORK/out"; fi
+}
+
+rc "the real tree builds nothing" 0 "$REPO"
+
+builds "command: makepkg" <<'T'
+  ansible.builtin.command: makepkg -si
+T
+builds "command: with cmd:" <<'T'
+  ansible.builtin.command:
+    cmd: aur sync foo
+T
+builds "argv:" <<'T'
+  ansible.builtin.command:
+    argv: [/usr/bin/cargo, build]
+T
+builds "the last line of a shell script" <<'T'
+  ansible.builtin.shell: |
+    set -e
+    cd /tmp && FOO=1 yay -S foo
+T
+builds "a pipeline" <<'T'
+  ansible.builtin.shell: "yes | (paru -S foo)"
+T
+builds "a script:" <<'T'
+  ansible.builtin.script:
+    cmd: "{{ setup_dir }}/scripts/gatherd-build-locally foo"
+T
+builds "the short module name" <<'T'
+  shell: makepkg
+T
+builds "one inside a rescue" <<'T'
+  block:
+    - name: Fine
+      ansible.builtin.command: "true"
+  rescue:
+    - name: The task
+      ansible.builtin.command: aur build
+T
+
+task <<'T'
+  ansible.builtin.command: "rm -rf /var/cache/gatherd-aur aurora makepkg.conf"
+T
+rc "names that merely look alike are fine" 0
+task <<'T'
+  community.general.pacman:
+    name: yay
+T
+rc "installing a helper is not running it" 0
+task <<'T'
+  ansible.builtin.command: "echo 'unclosed"
+T
+rc "a command it cannot read exits 2" 2
+printf 'a: [' > "$WORK/roles/x/tasks/main.yml"
+rc "a file it cannot load exits 2" 2
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

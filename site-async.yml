@@ -42,10 +42,8 @@
   gather_facts: false
   become: true
 
-  # Both imported as tasks, not one of them in a roles: block, because order
-  # matters and roles: would silently run first: the hardware role builds AUR
-  # packages, and the system tier is what installs aurutils and creates the
-  # local repository they build into.
+  # Official packages only. What comes from the fleet, and what configures it, is
+  # further down, after everything that does not need it.
   tasks:
     - name: Converge the network-dependent system tier
       vars:
@@ -71,7 +69,7 @@
           ansible.builtin.include_tasks: tasks/record_tier_failure.yml
 
 
-- name: User configuration
+- name: User configuration that needs only the network
   hosts: localhost
   connection: local
   gather_facts: false
@@ -83,11 +81,6 @@
     GOPATH: "{{ target_home }}/.local/share/go"
     GOBIN: "{{ target_home }}/.local/bin"
 
-  # These four were a roles: block. They are import_role tasks now for the same
-  # reason play 2 imports its two: a role listed in roles: cannot be wrapped in
-  # a block, and each of these has to be able to fail without taking the other
-  # three with it. Order is unchanged -- roles: ran in this order, ahead of the
-  # desktop import that was already a task.
   tasks:
     - name: Converge dotfiles
       vars:
@@ -100,17 +93,6 @@
         - name: Record the dotfiles tier failure
           ansible.builtin.include_tasks: tasks/record_tier_failure.yml
 
-    - name: Converge AUR packages
-      vars:
-        gatherd_tier: aur
-      block:
-        - name: Import the aur role
-          ansible.builtin.import_role:
-            name: aur
-      rescue:
-        - name: Record the aur tier failure
-          ansible.builtin.include_tasks: tasks/record_tier_failure.yml
-
     - name: Converge Claude Code
       vars:
         gatherd_tier: claude_code
@@ -120,55 +102,6 @@
             name: claude_code
       rescue:
         - name: Record the claude_code tier failure
-          ansible.builtin.include_tasks: tasks/record_tier_failure.yml
-
-    - name: Converge the network-dependent desktop tier
-      vars:
-        gatherd_tier: desktop
-      block:
-        - name: Import the network-dependent desktop tasks
-          ansible.builtin.import_role:
-            name: desktop
-            tasks_from: rest
-      rescue:
-        - name: Record the desktop tier failure
-          ansible.builtin.include_tasks: tasks/record_tier_failure.yml
-
-  post_tasks:
-    - name: Configure ThinkPad fan control
-      vars:
-        gatherd_tier: thinkfan
-      when: has_thinkpad_hardware
-      block:
-        - name: Check the build dependencies of thinkfan
-          ansible.builtin.include_tasks: tasks/assert_aur_deps.yml
-          vars:
-            aur_assert_targets: ['thinkfan']
-
-        - name: Build thinkfan into the local AUR repository
-          ansible.builtin.command: "{{ aur_sync_command }} thinkfan"
-          environment: "{{ aur_build_environment }}"
-          register: _aur_sync_thinkfan
-          changed_when: "'there is nothing to do' not in _aur_sync_thinkfan.stderr"
-
-        - name: Install thinkfan
-          community.general.pacman:
-            name: thinkfan
-            state: present
-            update_cache: true
-          become: true
-          become_user: root
-
-        - name: Enable thinkfan service
-          ansible.builtin.systemd:
-            name: thinkfan
-            enabled: true
-            # thinkpad_acpi must load with fan_control=1 (set by modprobe.d)
-            # before thinkfan can start; that requires a reboot after first run.
-          become: true
-          become_user: root
-      rescue:
-        - name: Record the thinkfan tier failure
           ansible.builtin.include_tasks: tasks/record_tier_failure.yml
 
     - name: Configure the tailscale operator
@@ -203,7 +136,41 @@
           ansible.builtin.include_tasks: tasks/record_tier_failure.yml
 
 
-- name: Slow AUR packages
+# Everything above needs only the official repositories, and that is deliberate.
+# Away from home the fleet is reached over Tailscale, which a human has to sign in
+# to, so tailscaled, the firewall and the rest of the system must not wait for it.
+- name: Fleet packages
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: true
+
+  tasks:
+    - name: Converge fleet packages
+      vars:
+        gatherd_tier: fleet packages
+      block:
+        - name: Import the fleet role
+          ansible.builtin.import_role:
+            name: fleet
+      rescue:
+        - name: Record the fleet package tier failure
+          ansible.builtin.include_tasks: tasks/record_tier_failure.yml
+
+    - name: Configure fleet packages
+      vars:
+        gatherd_tier: fleet configuration
+      block:
+        - name: Import the fleet configuration tasks
+          ansible.builtin.import_role:
+            name: fleet
+            tasks_from: configure
+      rescue:
+        - name: Record the fleet configuration tier failure
+          ansible.builtin.include_tasks: tasks/record_tier_failure.yml
+
+
+- name: Desktop configuration
   hosts: localhost
   connection: local
   gather_facts: false
@@ -211,35 +178,24 @@
   become_method: ansible.builtin.su
   become_user: "{{ target_user }}"
   environment:
-    # perlbin dirs are normally added by /etc/profile.d/perlbin.sh, but `su`
-    # (not a login shell) skips profile.d, so pod2man lands off PATH and AUR
-    # builds that need it (e.g. fprintd-clients-git) fail with "not found".
     PATH: "{{ target_home }}/.local/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl:{{ ansible_env.PATH }}"
-    # Same reason for GOPATH/GOBIN: keep Go AUR builds' module cache out of ~/go.
     GOPATH: "{{ target_home }}/.local/share/go"
     GOBIN: "{{ target_home }}/.local/bin"
 
-  # No vars_files: vault/vault.yml. It was needed when PIA logged in from vault
-  # credentials; since those moved to 1Password this play has referenced nothing
-  # but the aur_slow_* package vars and target_user/target_home. Keeping it meant
-  # the whole REST tier could not be syntax-checked or linted without the vault
-  # password, and tests/test — which seeds a dummy one — could not run REST at all.
-
   tasks:
-    - name: Converge slow AUR packages
+    - name: Converge the network-dependent desktop tier
       vars:
-        gatherd_tier: slow AUR packages
+        gatherd_tier: desktop
       block:
-        - name: Install slow AUR packages
-          ansible.builtin.include_tasks: roles/aur/tasks/slow.yml
+        - name: Import the network-dependent desktop tasks
+          ansible.builtin.import_role:
+            name: desktop
+            tasks_from: rest
       rescue:
-        - name: Record the slow AUR package tier failure
+        - name: Record the desktop tier failure
           ansible.builtin.include_tasks: tasks/record_tier_failure.yml
 
 
-# Split out of the slow-AUR play so the run's outcome is decided in exactly one
-# place, after every tier has had its turn: no earlier play can see the full
-# list of what failed.
 - name: Record the outcome of the REST tiers
   hosts: localhost
   connection: local

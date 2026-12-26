@@ -11,15 +11,13 @@
 # package does not depend on libayatana-indicator, where those two sonames live,
 # and nothing else pulled it in. The AUR package under-declares what upstream
 # links against, gatherd copied that declaration faithfully into rest_packages,
-# and gatherd-check-aur-deps passed because the declaration it reads IS
-# satisfied. That gate is DECLARED-not-PRESENT by design and reads only the
-# repo, so it cannot see this and never will. Hence a second check on the other
-# side of the boundary: this one reads only the machine, after the converge, and
-# asks the question the dynamic loader asks.
+# and every declaration is satisfied. So this reads no declarations. It looks
+# only at the machine, and asks the question the dynamic loader asks. The fleet
+# builder runs it on every build, before publishing (fleet/guest-build).
 #
 # WHICH PACKAGES. `pacman -Qmq` is the obvious answer and is the wrong one here.
-# gatherd registers its own build output as a pacman repo ([gatherd-aur],
-# file:///var/cache/gatherd-aur), so everything it builds stops being foreign the
+# gatherd registers the fleet's packages as a pacman repo ([gatherd-fleet],
+# file:///var/cache/gatherd-fleet), so everything it builds stops being foreign the
 # moment that repo exists: measured on a converged machine, `pacman -Qmq` names
 # two packages -- aurutils and nowayprompt, the pair bootstrapped before the repo
 # does -- and localsend-bin, the package this check was written for, is not one
@@ -111,7 +109,7 @@ cannot() {
 
 TAB=$(printf '\t')
 
-repo=${GATHERD_AUR_REPO:-gatherd-aur}
+repo=${GATHERD_AUR_REPO:-gatherd-fleet}
 
 # xargs and awk are as load-bearing as readelf: the pipeline below is the only
 # thing that finds executables, and without either of them it prints nothing,

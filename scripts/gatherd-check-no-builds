@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Fail if any task builds a package.
+
+gatherd is for small old machines, and building packages used to be most of what
+a converge did: 71% of the time and all of the memory, measured 2026-12-25. So
+pet-power-plant builds them (fleet/) and machines only install. This keeps a
+convenient `makepkg` from undoing that. The kernel modules DKMS compiles are the
+one exception, and pacman's hooks start those, not a task.
+
+Every task file is read, whether or not a playbook reaches it.
+
+Usage: gatherd-check-no-builds [repo-root]
+       exit 0 clean, 1 on violations, 2 if something could not be read
+"""
+import re
+import shlex
+import sys
+from pathlib import Path
+
+import gatherd_playbooks as playbooks
+
+BUILDERS = {'aur', 'makepkg', 'extra-x86_64-build', 'cargo', 'yay', 'paru',
+            'gatherd-build-locally'}
+RUNS = re.compile(r'^(?:ansible\.(?:builtin|legacy)\.)?(?:command|shell|script|raw|expect)$')
+
+
+def words_of(spec):
+    """Every word a command-like module would run, or raise ValueError."""
+    if isinstance(spec, dict):
+        if isinstance(spec.get('argv'), list):
+            return [str(word) for word in spec['argv']]
+        spec = spec.get('cmd') or spec.get('command') or ''
+    # A template cannot be split like shell, and is not where a tool is named.
+    text = re.sub(r'\{\{.*?\}\}', '_', str(spec), flags=re.S)
+    words = []
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    for word in lexer:
+        words.append(word)
+    return words
+
+
+def tasks(node):
+    if isinstance(node, list):
+        for item in node:
+            yield from tasks(item)
+    elif isinstance(node, dict):
+        yield node
+        for section in ('pre_tasks', 'tasks', 'post_tasks', 'handlers',
+                        'block', 'rescue', 'always'):
+            yield from tasks(node.get(section))
+
+
+def main():
+    root = Path(sys.argv[1] if len(sys.argv) > 1 else '.').resolve()
+    files = sorted({*root.glob('*.yml'), *root.glob('tasks/**/*.yml'),
+                    *root.glob('roles/*/tasks/**/*.yml'), *root.glob('roles/*/handlers/**/*.yml')})
+    found = []
+    for path in files:
+        where = path.relative_to(root).as_posix()
+        for task in tasks(playbooks.load(path)):
+            for key, spec in task.items():
+                if not RUNS.match(str(key)):
+                    continue
+                try:
+                    words = words_of(spec)
+                except ValueError as failure:
+                    # A shell script with a heredoc need not split like one line.
+                    if '<<' not in str(spec):
+                        raise playbooks.CannotRun(
+                            f'{where}: {task.get("name", "?")}: {failure}') from failure
+                    words = str(spec).split()
+                tools = sorted({Path(word).name for word in words} & BUILDERS)
+                if tools:
+                    found.append(f'{where}: {task.get("name", "?")}: runs {", ".join(tools)}')
+    if found:
+        print('These tasks build a package on the machine being configured. Put it on\n'
+              'the fleet list in group_vars/all/main.yml instead, and pet-power-plant\n'
+              'will build it for every machine:\n')
+        for line in found:
+            print(f'  {line}')
+        return 1
+    print(f'{len(files)} task files, and none builds a package.')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except playbooks.CannotRun as failure:
+        print(f'gatherd-check-no-builds: {failure}', file=sys.stderr)
+        sys.exit(2)

@@ -150,6 +150,47 @@ NFT'
 
 online() { in_vm nft delete table inet vmtest; }
 
+# -- the fleet, as the VM sees it --------------------------------------------
+# In QEMU's user networking, the host's loopback is 10.0.2.2.
+
+background() { # run a server in the background; print the port it chose
+    local out="$RUN/server.$RANDOM"
+    "$@" > "$out" 2>/dev/null &
+    echo $! >> "$RUN/servers"
+    for _ in $(seq 50); do [ -s "$out" ] && break; sleep 0.1; done
+    sed -n 's/.*:\([0-9][0-9]*\)$/\1/p' "$out" | head -1
+}
+
+serve_fleet() {
+    echo "http://10.0.2.2:$(background "$REPO/fleet/serve" --port "${1:-0}" --bind 127.0.0.1 "${2:-$DIR/repo/x86_64}")"
+}
+
+serve_portal() { echo "http://10.0.2.2:$(background python3 "$REPO/tests/lib/portal.py")"; }
+
+stop_servers() { [ ! -f "$RUN/servers" ] || xargs kill < "$RUN/servers" 2>/dev/null; rm -f "$RUN/servers"; }
+
+fleet_at() { in_vm "mkdir -p /etc/gatherd && echo '$1' > /etc/gatherd/fleet-sources"; }
+
+no_builds() { # replace every build tool with something that tells on whoever runs it
+    in_vm 'for t in makepkg aur cargo yay; do
+        rm -f /usr/local/bin/$t
+        printf "#!/bin/sh\necho \"\$0 \$*\" >> /var/log/built\nexit 1\n" > /usr/local/bin/$t
+        chmod +x /usr/local/bin/$t; done; touch /var/log/built; chmod 666 /var/log/built'
+}
+
+built_something() { in_vm 'cat /var/log/built; test -s /var/log/built'; }
+
+fleet_complete() {
+    in_vm 'pacman -Sl gatherd-fleet | grep -v installed; ! pacman -Sl gatherd-fleet | grep -qv installed &&
+        [ "$(pacman -Sl gatherd-fleet | wc -l)" -ge 30 ]'
+}
+
+only_the_fleet_failed() {
+    local failures
+    failures=$(sed -n '/REST tier(s) did not converge/,/Every other tier/p' "$RUN/rest.log" | tr -d '\n')
+    printf '%s\n' "$failures" | grep -q '1 REST tier(s) did not converge:.*fleet packages (not here yet'
+}
+
 # -- scenarios --------------------------------------------------------------
 
 scenario_baseline() { # everything reachable, twice
@@ -169,12 +210,58 @@ scenario_core_offline() { # CORE alone, with no network at all
     refute "the VM is offline" in_vm curl -s --max-time 5 -o /dev/null https://archlinux.org
     assert "CORE converges" core
     assert "the fleet repo is registered, and trusts only signed packages" in_vm \
-        '[ "$(pacman-conf --repo gatherd-fleet | tr "\n" " ")" = "Server = file:///var/cache/gatherd-fleet SigLevel = PackageRequired SigLevel = PackageTrustedOnly SigLevel = DatabaseOptional SigLevel = DatabaseTrustedOnly Usage = All " ] || { pacman-conf --repo gatherd-fleet; false; }'
+        "pacman-conf --repo gatherd-fleet | sort | tr -d \"\\n \" | grep -qx Server=file:///var/cache/gatherd-fleetSigLevel=DatabaseOptionalSigLevel=DatabaseTrustedOnlySigLevel=PackageRequiredSigLevel=PackageTrustedOnlyUsage=All"
     assert "its key is trusted" in_vm \
         'gpg --homedir /etc/pacman.d/gnupg --batch --list-sigs --with-colons gatherd | grep -q :10l:'
     assert "pacman still works" in_vm 'pacman -Sp --print-format %n bash >/dev/null'
     assert "CORE again" core
     assert "changes nothing" unchanged core
+}
+
+scenario_home() { # the fleet repo within reach
+    boot home
+    no_builds
+    fleet_at "$(serve_fleet)"
+    assert "CORE converges" core
+    assert "REST converges" rest
+    assert "every fleet package is here" fleet_complete
+    refute "nothing was built" built_something
+    assert "the machine is healthy" healthy
+    assert "pacman can upgrade everything" in_vm 'pacman -Syu --noconfirm >/dev/null'
+    assert "CORE again" core
+    assert "changes nothing" unchanged core
+    assert "REST again" rest_again
+    assert "changes nothing" unchanged rest
+}
+
+scenario_unreachable() { # the internet, but no fleet: a hotel before Tailscale
+    boot unreachable
+    no_builds
+    fleet_at http://10.0.2.2:9
+    assert "CORE converges" core
+    without_fleet
+}
+
+scenario_portal() { # every fleet source answers with a login page
+    boot portal
+    no_builds
+    fleet_at "$(serve_portal)"
+    assert "CORE converges" core
+    without_fleet
+}
+
+without_fleet() { # what must hold when no fleet package can be had
+    refute "REST says it is not finished" rest
+    assert "and only for want of the fleet" only_the_fleet_failed
+    refute "nothing was built" built_something
+    assert "tailscaled is up and asks for a login" in_vm \
+        "tailscale status --json | grep -q '\"BackendState\": \"NeedsLogin\"'"
+    assert "every official package is here" in_vm "cd /usr/local/lib/gatherd &&
+        pacman -T \$(python3 -c 'import yaml; g = yaml.safe_load(open(\"group_vars/all/main.yml\"));
+print(*g[\"rest_packages\"], *g[\"rest_slow_packages\"], *g[\"rest_slow_x86_packages\"])')"
+    assert "pacman still works" in_vm 'pacman -Syu --noconfirm >/dev/null'
+    assert "somebody can still log in" in_vm 'systemctl is-enabled greetd && su - tester -c true'
+    assert "the machine is healthy" healthy
 }
 
 # ---------------------------------------------------------------------------
@@ -198,6 +285,7 @@ for name in "$@"; do
     before=$FAILED
     "scenario_$name"
     vm_stop
+    stop_servers
     rm -f "$RUN/disk.qcow2"
     if [ "$FAILED" -eq "$before" ]; then rm -r "$RUN"; else echo "logs kept in $RUN"; fi
 done

@@ -1,0 +1,60 @@
+---
+# Install every AUR and vendored package this machine should have. Nothing is
+# built here: pet-power-plant builds them all (fleet/), and
+# scripts/gatherd-install-fleet fetches and installs them.
+#
+# Not having some of them is an ordinary outcome, on a hotel network above all,
+# so it is not a failed task. `fleet_absent` names them, everything that
+# configures one asks it first, and the run as a whole reports them and is tried
+# again when a source turns up (scripts/gatherd-retry-rest).
+
+# Every aur_* and vendored* list appears here; gatherd-check-fleet-packages holds
+# this to that, and holds every other task to installing none of them.
+- name: Choose this machine's fleet packages
+  ansible.builtin.set_fact:
+    fleet_wanted: >-
+      {{ vendored_packages + aur_packages + aur_slow_packages
+         + aur_ti_base_packages + aur_ti_files_packages + aur_ti_calcs_packages
+         + vendored_slow_packages
+         + (aur_slow_avx_packages if has_avx else [])
+         + (aur_slow_mavernix_packages if want_mavernix else [])
+         + (aur_ambient_light_packages if has_screen_backlight or has_kbd_backlight else [])
+         + (aur_applesmc_packages if has_applesmc else [])
+         + (aur_thinkpad_packages if has_thinkpad_hardware else [])
+         + (aur_facetimehd_packages if has_facetimehd else [])
+         + (aur_fingerprint_packages if has_fingerprint_reader else []) }}
+
+# So that a failure from here on reads as "none of them", not as an undefined
+# variable in every tier that asks.
+- name: Assume none of them is here until told otherwise
+  ansible.builtin.set_fact:
+    fleet_absent: "{{ fleet_wanted }}"
+
+- name: Remove what fleet packages replace
+  ansible.builtin.import_tasks: superseded.yml
+
+- name: Install fleet packages
+  ansible.builtin.command:
+    argv: "{{ [setup_dir ~ '/scripts/gatherd-install-fleet'] + fleet_wanted }}"
+  register: _fleet_install
+  changed_when: (_fleet_install.stdout | from_json).installed | length > 0
+
+- name: Note which fleet packages are not here
+  ansible.builtin.set_fact:
+    fleet_absent: "{{ (_fleet_install.stdout | from_json).missing + (_fleet_install.stdout | from_json).failed }}"
+
+- name: Say why
+  ansible.builtin.debug:
+    msg: "{{ _fleet_install.stderr_lines }}"
+  when: fleet_absent | length > 0
+
+- name: "Record the fleet packages that are not here"
+  ansible.builtin.set_fact:
+    gatherd_failed_tiers: >-
+      {{ gatherd_failed_tiers | default([])
+         + ['fleet packages (not here yet: ' ~ fleet_absent | join(', ') ~ ')'] }}
+  when: fleet_absent | length > 0
+
+- name: Retire the packages this machine used to build
+  ansible.builtin.include_tasks: retire_aur_repo.yml
+  when: fleet_absent | length == 0

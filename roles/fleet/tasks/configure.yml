@@ -1,0 +1,157 @@
+---
+# Set up the fleet packages that need it, each only if it arrived.
+
+- name: Enable and start autofs
+  ansible.builtin.systemd:
+    name: autofs
+    enabled: true
+    state: started
+  when: "'autofs' not in fleet_absent"
+
+# Daily-driver dev tree lives on the NFS mount; log mount/expire/failure events
+# so resume-time and shutdown-time NFS behaviour is observable in the journal.
+# Here and not in nfs_client.yml, because autofs.conf ships with autofs.
+- name: Set autofs logging to verbose
+  ansible.builtin.lineinfile:
+    path: /etc/autofs/autofs.conf
+    regexp: '^#?\s*logging\s*='
+    line: 'logging = verbose'
+  notify: Restart autofs
+  when: "'autofs' not in fleet_absent"
+
+# KOReader probes for e-reader hardware before falling back to its desktop
+# build, and one of the Kobo markers it looks for is a bare /usr/bin/hwdetect.
+# On Arch that path belongs to the `hwdetect` package (it generates module
+# arrays for mkinitcpio.conf) and has nothing to do with e-readers, so KOReader
+# takes the Kobo branch, calls getCodeName() against hardware that is not
+# there, and dies on `bad argument #1 to 'sub' (string expected, got nil)`.
+# It presents as KOReader being broken rather than misdetecting the machine.
+#
+# The other two Kobo markers are genuinely Kobo-specific and are left alone, so
+# removing this one clause lets the probe fall through to SDL as intended.
+# Reapplied on every converge on purpose: a koreader-bin upgrade restores the
+# stock file, and the failure is a hard crash at startup rather than anything
+# subtle.
+#
+# TEMPORARY, with a known end. Upstream deleted the whole filesystem-probing
+# approach in koreader e9c0a6e39 ("device: get rid of probing code",
+# 2026-08-05) in favour of a platform string baked in at build time. That is
+# four days AFTER v2026.07.1 (2026-08-01), the newest release and what
+# koreader-bin packages, so no released build has it yet. Once the installed
+# koreader carries the fix this task stops matching and can be deleted; until
+# then it is doing real work. Nothing to report upstream - it is already
+# fixed there.
+- name: Check whether KOReader is installed
+  ansible.builtin.stat:
+    path: /usr/lib/koreader/frontend/device.lua
+  register: koreader_device_lua
+
+- name: Stop KOReader mistaking an Arch laptop for a Kobo e-reader
+  ansible.builtin.replace:
+    path: /usr/lib/koreader/frontend/device.lua
+    regexp: '^(\s*local kobo_test_stat = .*hwdetect\.sh"\)) or lfs\.attributes\("/usr/bin/hwdetect"\)\s*$'
+    replace: '\1'
+  when: koreader_device_lua.stat.exists
+
+- name: Suppress the PIA Quick Tour and What's New dialog on first launch
+  # The Quick Tour is a *client* decision, not the daemon's. pia-client shows it
+  # when ClientState.firstRunFlag is set, which happens when ClientSettings
+  # .lastUsedVersion is empty at startup. That value lives in the per-user
+  # ~/.config/privateinternetaccess/clientsettings.json, NOT the daemon's
+  # /opt/piavpn/etc/settings.json. Seed it before pia-client first launches (the
+  # last task below) so a fresh repave skips onboarding. Use the *exact*
+  # installed version: an empty value triggers the Tour, a non-empty-but-mismatched
+  # one triggers the separate "What's New" dialog, so only the exact version
+  # suppresses both. Runs as target_user (the file must be user-owned). Guard against
+  # JSONDecodeError in case a prior client run left a partial write.
+  ansible.builtin.shell: |
+    ver=$(/opt/piavpn/bin/piactl --version)
+    python3 - "$ver" <<'PYEOF'
+    import json, os, sys
+    ver = sys.argv[1].strip()
+    path = '{{ target_home }}/.config/privateinternetaccess/clientsettings.json'
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        d = json.load(open(path))
+    except (FileNotFoundError, json.JSONDecodeError):
+        d = {}
+    if d.get('lastUsedVersion') != ver:
+        d['lastUsedVersion'] = ver
+        with open(path, 'w') as f:
+            json.dump(d, f, indent=2)
+        print('changed')
+    else:
+        print('ok')
+    PYEOF
+  args:
+    executable: /bin/bash
+  register: _pia_tour
+  changed_when: _pia_tour.stdout == 'changed'
+  become: true
+  become_method: ansible.builtin.su
+  become_user: "{{ target_user }}"
+  when: "'piavpn-bin' not in fleet_absent"
+
+- name: Enable and start PIA daemon
+  ansible.builtin.systemd:
+    name: piavpn
+    enabled: true
+    state: started
+  when: "'piavpn-bin' not in fleet_absent"
+
+- name: Wait for piavpn IPC to be ready
+  # Ensure the daemon is serving before the task below launches pia-client,
+  # so the client connects to a daemon that already reports sessionCount 1.
+  ansible.builtin.command: /opt/piavpn/bin/piactl get connectionstate
+  register: _pia_ready
+  retries: 30
+  delay: 1
+  until: _pia_ready.rc == 0
+  changed_when: false
+  when: "'piavpn-bin' not in fleet_absent"
+
+- name: Disable clightd until clight is configured
+  # See TODO.md before making it operational.
+  ansible.builtin.systemd:
+    name: clightd
+    enabled: false
+    state: stopped
+  when: "'clightd' in fleet_wanted and 'clightd' not in fleet_absent"
+
+- name: Install mbpfan service override
+  ansible.builtin.copy:
+    src: /usr/lib/systemd/system/mbpfan.service
+    dest: /etc/systemd/system/mbpfan.service
+    remote_src: true
+    mode: '0644'
+  when: "'mbpfan' in fleet_wanted and 'mbpfan' not in fleet_absent"
+
+- name: Enable mbpfan
+  ansible.builtin.systemd:
+    name: mbpfan
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: "'mbpfan' in fleet_wanted and 'mbpfan' not in fleet_absent"
+
+- name: Enable thinkfan service
+  ansible.builtin.systemd:
+    name: thinkfan
+    enabled: true
+  when: "'thinkfan' in fleet_wanted and 'thinkfan' not in fleet_absent"
+
+- name: Launch the systray apps that just arrived  # noqa: risky-shell-pipe
+  # swaymsg exec runs inside the live Sway session; SWAYSOCK must be set explicitly
+  # since Ansible runs outside the session. Bails silently if Sway isn't up.
+  ansible.builtin.shell: |
+    sock=$(ls /run/user/$(id -u)/sway-ipc.*.*.sock 2>/dev/null | head -1)
+    [ -n "$sock" ] || exit 0
+    XDG_RUNTIME_DIR=/run/user/$(id -u) SWAYSOCK="$sock" \
+      swaymsg exec "$HOME/.local/bin/gatherd-systray localsend --hidden"
+    XDG_RUNTIME_DIR=/run/user/$(id -u) SWAYSOCK="$sock" \
+      swaymsg exec "$HOME/.local/bin/gatherd-systray /opt/piavpn/bin/pia-client --quiet"
+  changed_when: false
+  become: true
+  become_method: ansible.builtin.su
+  become_user: "{{ target_user }}"
+  when: "['localsend-bin', 'piavpn-bin'] | intersect(fleet_absent) | length == 0"

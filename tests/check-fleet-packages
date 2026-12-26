@@ -1,10 +1,6 @@
 #!/bin/sh
 # Unit tests for gatherd-check-fleet-packages.
 #
-# The gate says the fleet builder's list covers every package a playbook builds.
-# The cases that matter are a build the list does not have, a build that cannot
-# be read, and the order of the list, since the guest builds straight down it.
-#
 # Usage: tests/check-fleet-packages
 
 set -eu
@@ -17,7 +13,9 @@ FAIL=0
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK/group_vars/all"
+mkdir -p "$WORK/group_vars/all" "$WORK/roles/fleet/tasks" "$WORK/packaging/listed-vendored"
+printf 'pkgname=listed-vendored\npkgver=1\npkgrel=1\narch=(any)\n' > "$WORK/packaging/listed-vendored/PKGBUILD"
+(cd "$WORK/packaging/listed-vendored" && makepkg --printsrcinfo > .SRCINFO)
 
 ok()  { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; }
@@ -59,41 +57,45 @@ lacks  "aurutils is left to the guest's bootstrap"      'vendored aurutils'
 if [ -z "$(sort "$WORK/out" | uniq -d)" ]; then ok "nothing is listed twice"; else bad "nothing is listed twice"; fi
 
 rc "--official exits 0" 0 --official "$REPO"
-says  "an inline prerequisite is official"           python-dbus
+says  "a hardware-gated prerequisite is official"    iio-sensor-proxy
 says  "a hardware-gated driver is official"          broadcom-wl-dkms
 lacks "a package only ever removed is not"           firefox
 lacks "an AUR package is not"                        mbpfan
 
+role() { printf '%s\n' "$1" > "$WORK/roles/fleet/tasks/main.yml"; }
+role '# aur_packages vendored_packages vendored_slow_packages'
 fixture <<'TASKS'
-    - name: Build what is listed
-      ansible.builtin.command: "{{ aur_sync_command }} listed-pkg"
-    - name: Build a vendored one
-      ansible.builtin.command: "{{ aur_build_command }}"
-      loop: [listed-vendored]
+    - name: Install something official
+      community.general.pacman:
+        name: "{{ rest_packages }}"
 TASKS
-rc "a playbook building only listed packages exits 0" 0 "$WORK"
+rc "a fleet the role installs, and nobody else, exits 0" 0 "$WORK"
+
+role '# vendored_packages vendored_slow_packages my_aur_packages_2'
+rc "a list the role never mentions exits 1" 1 "$WORK"
+names "and is named" 'never mentions aur_packages'
+role '# aur_packages vendored_packages vendored_slow_packages'
 
 fixture <<'TASKS'
-    - name: Build a stray
-      ansible.builtin.command: "{{ aur_sync_command }} stray-pkg"
+    - name: Install a fleet package the old way
+      community.general.pacman:
+        name: listed-pkg
 TASKS
-rc "an unlisted AUR build exits 1" 1 "$WORK"
-names "and is named" stray-pkg
+rc "a fleet package installed by another task exits 1" 1 "$WORK"
+names "and is named" 'listed-pkg comes from the fleet'
 
 fixture <<'TASKS'
-    - name: Build a vendored stray
-      ansible.builtin.command: "{{ aur_build_command }}"
-      loop: [stray-vendored]
+    - name: Remove a fleet package
+      community.general.pacman:
+        name: listed-pkg
+        state: absent
 TASKS
-rc "an unlisted vendored build exits 1" 1 "$WORK"
-names "and is named" stray-vendored
+rc "removing one is no violation" 0 "$WORK"
 
-fixture <<'TASKS'
-    - name: Build something unreadable
-      ansible.builtin.command: "{{ aur_sync_command }} {{ mystery }}"
-TASKS
-rc "a build that cannot be read exits 1" 1 "$WORK"
-names "and says which" 'Build something unreadable'
+echo 'pkgrel=2' >> "$WORK/packaging/listed-vendored/PKGBUILD"
+rc "a stale .SRCINFO exits 1" 1 "$WORK"
+names "and says how to fix it" 'makepkg --printsrcinfo'
+(cd "$WORK/packaging/listed-vendored" && makepkg --printsrcinfo > .SRCINFO)
 
 fixture <<'TASKS'
     - name: Install something unreadable

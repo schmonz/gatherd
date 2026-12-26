@@ -70,6 +70,7 @@
     path: "{{ target_home }}/.config/systemd/user/timers.target.wants/arch-update.timer"
     src: /usr/lib/systemd/user/arch-update.timer
     state: link
+  when: "'arch-update' not in fleet_absent"
 
 - name: Download and convert web app icons
   # gatherd-fetch-webapp-icon resolves the best source per app: official 512px

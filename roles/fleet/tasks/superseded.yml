@@ -1,0 +1,45 @@
+---
+# Packages that a fleet package replaces but does not declare it replaces. pacman
+# asks before removing one, --noconfirm answers no, and the install fails, so they
+# go first. Each is recorded in MIGRATIONS.md.
+
+- name: Remove the superseded claude-desktop-bin
+  # claude-desktop conflicts with claude-desktop-bin but does not replace it,
+  # so pacman asks "Remove claude-desktop-bin? [y/N]" and --noconfirm answers
+  # N, failing the whole install. Machines converged before the switch still
+  # carry the old package; a fresh repave never installs it.
+  community.general.pacman:
+    name: claude-desktop-bin
+    state: absent
+
+- name: Remove the system-Electron Slack and Teams and the Electrons they pulled in
+  # slack-desktop conflicts with slack-electron, and teams-for-linux-bin with
+  # teams-for-linux-electron-bin, so --noconfirm would fail the install below
+  # just as it did for claude-desktop-bin. electron43, electron44 and asar
+  # were declared only for those two, so once they go nothing requires them.
+  # Machines converged before the switch carry all five; a fresh repave
+  # never installs them.
+  community.general.pacman:
+    name:
+      - slack-electron
+      - teams-for-linux-electron-bin
+      - electron43
+      - electron44
+      - asar
+    state: absent
+
+- name: Remove the deprecated claude-cowork-service
+  # Its maintainer retired it once Anthropic's own Linux build of Claude
+  # Desktop, which claude-desktop repackages, shipped its own Cowork
+  # backend; then it left the AUR. Machines converged before carry it; a
+  # fresh repave never installs it.
+  community.general.pacman:
+    name: claude-cowork-service
+    state: absent
+
+- name: Remove the Claude-only waybar usage meter
+  # Replaced by omarchy-ai-usage-git. Machines converged before carry it; a
+  # fresh repave never installs it.
+  community.general.pacman:
+    name: claude-usage-waybar
+    state: absent

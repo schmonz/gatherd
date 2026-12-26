@@ -68,7 +68,7 @@ case "$(cat "$GATHERD_TEST_SONAMES" 2>/dev/null)" in
         }
         exit 1 ;;
     cannot)
-        echo 'gatherd-assert-sonames: no sync database for [gatherd-aur]; run pacman -Sy' >&2
+        echo 'gatherd-assert-sonames: no sync database for [gatherd-fleet]; run pacman -Sy' >&2
         exit 2 ;;
     mute)
         exit 2 ;;

@@ -7,7 +7,7 @@ group_vars/all/main.yml; a package named inline in a task file is invisible to
 it, so the stick silently drifts from the playbook. That must be a hard failure,
 not a comment nobody reads.
 
-A pacman/aur task is CLASSIFIED when its `name:` is a "{{ *_packages }}"
+A pacman task is CLASSIFIED when its `name:` is a "{{ *_packages }}"
 reference. Anything else is a violation unless it appears in ALLOWED below.
 
 Usage: gatherd-check-package-tiers [repo-root]   (exit 0 clean, 1 on violations)
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-PKG_MODULES = ('community.general.pacman', 'kewlfft.aur.aur')
+PKG_MODULES = ('community.general.pacman',)
 TIER_VAR = re.compile(r'^\{\{\s*(\w*_packages)\s*\}\}$')
 
 # Deliberately inline, with the reason each is not a cache-stick concern.
@@ -39,25 +39,9 @@ ALLOWED = {
     'grub-btrfs': 'hardware-gated (has_grub)',
     'v4l-utils': 'hardware-gated (has_ir_receiver)',
     'keyd': 'hardware-gated (has_cros_fkeys)',
-    'thinkfan': 'hardware-gated (has_thinkpad_hardware)',
-    'mbpfan': 'hardware-gated (has_applesmc)',
     'broadcom-wl-dkms': 'hardware-gated (has_broadcom_wl)',
-    'facetimehd-dkms': 'hardware-gated (has_facetimehd)',
-    'facetimehd-firmware': 'hardware-gated (has_facetimehd), AUR dep of facetimehd-dkms',
     'iio-sensor-proxy': 'hardware-gated (has_screen_backlight/has_kbd_backlight)',
-    'clight': 'hardware-gated (has_screen_backlight/has_kbd_backlight)',
-    'clightd': 'hardware-gated (has_screen_backlight/has_kbd_backlight), AUR dep of clight',
-    'libmodule': 'hardware-gated (has_screen_backlight/has_kbd_backlight), AUR dep of clightd',
-    'python-validity': 'hardware-gated (has_fingerprint_reader)',
-    'fprintd-clients-git': 'hardware-gated (has_fingerprint_reader), AUR dep of python-validity',
-    'open-fprintd': 'hardware-gated (has_fingerprint_reader), AUR dep of python-validity',
-    'python-dbus': 'hardware-gated (has_fingerprint_reader), provides open-fprintd\'s dbus-python',
     'libjpeg-turbo': 'hardware-gated (has_rotated_panel)',
-    # Built from a vendored PKGBUILD and installed from the file makepkg
-    # produced, so there is no package name for a cache stick to fetch. What
-    # a stick would need is the pinned source tarball, which the PKGBUILD
-    # names and checksums; see packaging/aurutils/PKGBUILD.
-    '{{ _aurutils_built.files[0].path }}': 'vendored build, installed by path',
 }
 
 

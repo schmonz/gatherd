@@ -1,4 +1,10 @@
 ---
+# First, because on a Mac with this card it is the network. postinstall installs
+# the driver; this confirms it, and covers machines installed before it did.
+- name: Import Broadcom wl WiFi tasks
+  ansible.builtin.import_tasks: broadcom_wl.yml
+  when: has_broadcom_wl
+
 - name: Import AVS audio tasks
   ansible.builtin.import_tasks: avs_audio.yml
   when: has_avs_audio
@@ -7,21 +13,9 @@
   ansible.builtin.import_tasks: cros_fkeys.yml
   when: has_cros_fkeys
 
-- name: Install clight (inoperative until configured)
+- name: Import ambient light tasks
   ansible.builtin.import_tasks: ambient_light.yml
   when: has_screen_backlight or has_kbd_backlight
-
-- name: Import Apple SMC tasks
-  ansible.builtin.import_tasks: applesmc.yml
-  when: has_applesmc
-
-- name: Import Broadcom wl WiFi tasks
-  ansible.builtin.import_tasks: broadcom_wl.yml
-  when: has_broadcom_wl
-
-- name: Import FaceTime HD tasks
-  ansible.builtin.import_tasks: facetimehd.yml
-  when: has_facetimehd
 
 - name: Import phantom display tasks
   ansible.builtin.import_tasks: phantom_display.yml

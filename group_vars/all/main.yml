@@ -90,116 +90,37 @@ core_packages: []
 
 # Official repo packages, installed in the main run.
 rest_packages:
-  # fakeroot + cc, for the vendored builds (vendored_packages), which run
-  # before the aur role would otherwise pull this in as an AUR build dependency.
+  # What a fleet package needs, pacman installs with it. Named here are only the
+  # things that would otherwise go wrong.
+  #
+  # For DKMS modules, and for gatherd-build-locally.
   - base-devel
-  # cargo, for nowayprompt's vendored build, and for arch-update's makedepends.
-  # Declared as "rust" because that is the package: cargo is only a provides,
-  # so pacman cannot install it by that name.
-  - rust
-  # aurutils' runtime dependencies. It is built from a vendored PKGBUILD with
-  # plain makepkg (no -s), so nothing installs these on its behalf; they have
-  # to be here or the bootstrap in roles/system/tasks/aurutils.yml fails.
-  # git is declared below with the rest of the version-control tools.
-  - pacutils
   - curl
-  - perl
-  - perl-json-xs
-  - bash
-  # Providers for the virtual dependencies of AUR packages we build. makepkg
-  # runs without -s and so cannot install a missing dependency itself; each of
-  # these has to be present before the build that needs it. pacman cannot
-  # install a virtual by name, so the real provider is named instead.
+  # Virtual dependencies with several providers, where --noconfirm would take
+  # whichever pacman lists first.
   - gtk3          # libgtk-3.so, for 1password
   - gnome-keyring # org.freedesktop.secrets, for jetbrains-toolbox
   - ttf-dejavu    # ttf-font, for zoom
-  # The fifth virtual, udev, is provided by systemd, which the `base` group
-  # guarantees on every Arch install; declaring it would only invite pacman to
-  # reconsider a core package.
-  # Build and runtime dependencies of the AUR packages below. yay let
-  # `makepkg --syncdeps` fetch these on demand; aurutils builds with plain
-  # makepkg and PACMAN_AUTH=/bin/false, so an undeclared one is a hard build
-  # failure on a fresh machine. Grouped by what needs them.
-  - archlinux-contrib      # arch-update
-  - htmlq                  # arch-update
-  - scdoc                  # arch-update
-  - rpcsvc-proto           # autofs
-  - sssd                   # autofs
-  - go                     # captive-browser-git
-  - bash-completion        # clight
-  - cmake                  # clight, clightd, libmodule, thinkfan
-  - gsl                    # clight
-  - libconfig              # clight
-  - ddcutil                # clightd
-  - libiio                 # clightd
-  - linux-api-headers      # clightd
-  - meson                  # cmd-polkit-git, fprintd-clients-git
-  - dkms                   # facetimehd-dkms
-  - dbus-glib              # fprintd-clients-git
-  - glib2-devel            # fprintd-clients-git, python-validity
-  - libfprint              # fprintd-clients-git
-  - pam_wrapper            # fprintd-clients-git
-  - python-dbusmock        # fprintd-clients-git
-  - libxss                 # helium-browser-bin, jetbrains-toolbox, slack-desktop, teams-for-linux-bin
-  - ttf-liberation         # helium-browser-bin
-  - xcb-util-keysyms       # jetbrains-toolbox, zoom
-  - noto-fonts             # koreader-bin
-  - ttf-droid              # koreader-bin
-  # localsend-bin's depends stops at libayatana-appindicator, which does not
-  # depend on either of these. /opt/localsend/lib/libtray_manager_plugin.so is a
-  # DT_NEEDED of /opt/localsend/localsend -- loaded at startup, not dlopen'd --
-  # and links libayatana-indicator3.so.7 and libayatana-ido3-0.4.so.0 as well, so
-  # without them LocalSend dies before its window appears. libayatana-indicator
-  # does depend on ayatana-ido, but this file is DECLARED-not-PRESENT: a
-  # dependency we lean on transitively is one nobody promised us.
-  - ayatana-ido            # localsend-bin
-  - fuse2                  # localsend-bin
-  - libayatana-appindicator  # localsend-bin
-  - libayatana-indicator   # localsend-bin
-  - xdg-user-dirs          # localsend-bin
-  - gum                    # omarchy-ai-usage-git
-  - python-setuptools      # open-fprintd, python-validity
-  - zip                    # piavpn-bin
-  - innoextract            # python-validity
-  # python-validity's, and on every machine so far it has been present only
-  # because ansible-core depends on it -- which is not a promise ansible-core
-  # makes to us.
-  - python-cryptography    # python-validity
-  - python-pyusb           # python-validity
-  - python-yaml            # python-validity
-  - nodejs                 # teams-for-linux-bin
-  - yaml-cpp               # thinkfan
-  - timeshift              # timeshift-autosnap
-  # claude-desktop: Cowork runs its sandbox in a QEMU VM. Upstream ships the VM
-  # stack as a Recommends:, which apt installs by default; the AUR package makes
-  # it a hard dependency to match. x86_64 names only -- the PKGBUILD's
-  # depends_aarch64 wants qemu-system-aarch64/edk2-aarch64 instead.
-  # nowayprompt (packaging/nowayprompt): its only non-libc linkage.
-  - libxkbcommon
+  - mailcap       # mime-types, for waterfox-bin
+  # Linked by localsend-bin at startup without its depends always having said so.
+  # Without them LocalSend dies before its window appears.
+  - ayatana-ido
+  - libayatana-indicator
+  # Used by gatherd itself, whichever package also happens to need them.
+  - nodejs                 # roles/desktop/tasks/vesktop_vencord.yml
+  - timeshift              # roles/system/tasks/timeshift.yml
+  - bash-completion
+  - noto-fonts
+  - ttf-liberation
+  - zip
   - qemu-system-x86
-  - edk2-ovmf
-  - virtiofsd
-  # waterfox-bin's mime-types. mailcap is the only provider, and it is not on
-  # the ISO -- it has been present only because github-cli happens to pull it
-  # in, which is not a dependency waterfox-bin gets to rely on.
-  - mailcap                # waterfox-bin
   # The Depends of the rerank pacman hook (roles/system/tasks/core.yml).
   # postinstall installs it during bootstrap, so a Calamares pave has it, but
   # the hook should not rely on a bootstrap the Arch migration replaces.
   - rate-mirrors           # gatherd-rerank-mirrors.hook
-  # 8xvtopy's only import outside the standard library. Declared here, not
-  # left to its PKGBUILD, because makepkg checks depends before building and
-  # cannot install them (PACMAN_AUTH=/bin/false).
-  - python-colorama        # 8xvtopy
-  - xcb-util-cursor        # zoom
-  - xcb-util-image         # zoom
-  - xcb-util-wm            # zoom
-  # terminal launcher for Terminal=true desktop entries. Was in aur_packages;
-  # the AUR dropped it once it landed in [extra], and aur-depends resolves no
-  # target for the bare name, which failed the whole fast AUR tier closed.
+  # terminal launcher for Terminal=true desktop entries
   - xdg-terminal-exec
-  # cloud sync. Was in aur_slow_packages, but rclone has been in [extra] for a
-  # while; yay installed it from there regardless of which list named it.
+  # cloud sync
   - rclone
   # sheet-music mirror (gatherd-musicscores-fetch). Present transitively on every
   # machine so far, which is exactly why it went undeclared for so long.
@@ -278,8 +199,7 @@ rest_packages:
   - powertop
   # pacman cache cleanup
   - pacman-contrib
-  # The playbook builds AUR packages with aurutils and needs no helper, but
-  # arch-update -- the update notifier the desktop role configures -- only
+  # gatherd needs no AUR helper, but arch-update -- the update notifier the desktop role configures -- only
   # knows paru, yay and pikaur, and silently ignores AUR packages if none is
   # installed. So yay stays, as the notifier's helper rather than ours.
   # From the endeavouros repo, NOT the AUR: the ISO's installer already puts
@@ -301,8 +221,7 @@ rest_slow_x86_packages:
   - apostrophe
 
 # Official-repo dependencies of the mavernix AUR package that nothing else
-# declares, installed only on machines with want_mavernix. Includes its
-# makedepends, since makepkg cannot install them itself.
+# declares, installed only on machines with want_mavernix.
 rest_slow_mavernix_packages:
   - wayfire
   - quickshell
@@ -315,11 +234,8 @@ rest_slow_mavernix_packages:
   - 7zip
   - lbzip2
   - libicns
-  - ninja
-  - glm
-  - vulkan-headers
 
-# Fast AUR builds, installed in the main run (roles/aur/tasks/main.yml).
+# AUR packages, built by the fleet and installed by roles/fleet.
 aur_packages:
   # automount
   - autofs
@@ -342,20 +258,14 @@ aur_packages:
   # polkit agent that drives any prompt command (we point it at fuzzel)
   - cmd-polkit-git
   # AI usage meter for waybar (Claude, plus Codex/Gemini/Antigravity when they
-  # have credentials). Fast tier because it is shell scripts with no build
-  # step, and because the desktop REST tasks that patch it into the bar are
-  # gated on its scripts existing.
+  # have credentials). The desktop tasks that patch it into the bar are gated on
+  # its scripts existing.
   - omarchy-ai-usage-git
   # Firefox fork, for the one web app whose speaking exercises Helium cannot do.
-  # Fast tier despite its size, because the speech-model warm in the desktop
-  # REST tasks needs the browser to exist. Roles run before tasks within the
-  # User play, so the fast AUR install lands before that task; from the slow
-  # tier it did not, and the warm failed on a first converge and only succeeded
-  # on a second.
   - waterfox-bin
 
-# Long AUR builds and big binary drops, deferred to the async play
-# (roles/aur/tasks/slow.yml).
+# More of the same. The two lists are one tier now, and separate only because
+# they always were.
 aur_slow_packages:
   # file transfer
   - localsend-bin
@@ -402,24 +312,19 @@ aur_slow_mavernix_packages:
 fleet_rebuild_with:
   mavernix: [wayfire]
 
-# Vendored PKGBUILDs (packaging/<pkg>/), built into the local repo with
-# aur_build_command and installed by name. In system REST, right after
-# roles/system/tasks/aurutils.yml creates aur and the repo.
+# Vendored PKGBUILDs (packaging/<pkg>/), built by the fleet like AUR packages.
 vendored_packages:
   # Wayland askpass/pinentry; see packaging/nowayprompt/PKGBUILD for why vendored.
   - nowayprompt
 
-# Same, built in the slow AUR tier after the TI libraries they link against
-# (roles/aur/tasks/ti84.yml). For backup-taavi-ti84's scripts.
+# The same, for backup-taavi-ti84's scripts. They link against the TI libraries.
 vendored_slow_packages:
   - titools
   - ti-tools
   - 8xvtopy
 
-# Hardware-gated. The tasks under roles/hardware, roles/aur/tasks/slow.yml and
-# site-async.yml still name these one at a time, because each is installed
-# before the next is built. They are listed here, in that order, for the fleet
-# builder; gatherd-check-fleet-packages keeps the two together.
+# Hardware-gated: roles/fleet/tasks/main.yml says which machine gets which. In
+# build order, like everything here.
 aur_ambient_light_packages:
   - libmodule
   - clightd
@@ -436,10 +341,9 @@ aur_fingerprint_packages:
   - open-fprintd
   - python-validity
 
-# The TI calculator link libraries, for titools (packaging/titools). Three
-# lists because they are three rounds: aur sync installs nothing between the
-# packages of one batch, and libticalcs needs libtifiles, which needs
-# libticonv. roles/aur/tasks/ti84.yml builds and installs each before the next.
+# The TI calculator link libraries, for titools (packaging/titools). In this
+# order because libticalcs needs libtifiles, which needs libticonv, and the
+# fleet builds straight down this file.
 aur_ti_base_packages:
   - libticonv
   - libticables
@@ -457,106 +361,6 @@ fleet_key: F00BD7F3B39D773ACF4D8C9EA219FE22522A3274
 fleet_sources:
   - http://pet-power-plant.local:8737
   - http://pet-power-plant:8737
-
-# Local pacman repository that AUR builds land in. aurutils builds each package
-# as the unprivileged target_user and adds it here with repo-add; root then
-# installs it with an ordinary `pacman -S`. That is the whole reason this repo
-# exists: it splits "build" from "install" so the build half never needs root,
-# and no transient sudoers grant has to be issued and revoked around it.
-#
-# The directory is writable by target_user (repo-add runs as that user) and the
-# pacman.conf entry trusts it unsigned, so target_user can put a package here
-# that root will install by name. That is the same trust already implied by
-# running their makepkg output as a package; what it is NOT is the standing
-# `pacman -U <any file>` a NOPASSWD grant leaves behind if the play is killed.
-aur_repo_name: gatherd-aur
-aur_repo_dir: /var/cache/gatherd-aur
-
-# The one way this repo builds an AUR package. Defined once because every flag
-# is load-bearing and was checked against aurutils 20.5.8's own source and man
-# pages rather than guessed:
-#   --database    build into our repo by name, instead of letting aur-sync
-#                 guess at the first file:// repo in pacman.conf
-#   --no-view     skip the interactive review of build files
-#   --no-confirm  makepkg --noconfirm
-#   --no-sync     skip aurutils' own `sudo pacsync` + `sudo pacman -S` after
-#                 repo-add. This is the flag that makes the build half
-#                 privilege-free. It is accepted by aur-sync (it is in its
-#                 opt_long list) but absent from aur-sync(1), so it looks
-#                 optional and is not.
-#   --makepkg-args --skippgpcheck   what the old kewlfft.aur.aur tasks passed
-#                 as `--mflags --skippgpcheck`. The value is comma-separated if
-#                 more are ever needed.
-#   --cleanbuild  delete $srcdir before building. makepkg otherwise reuses it
-#                 across versions, and a PKGBUILD with a fixed build directory
-#                 gets the last version's. Measured 2026-12-25: mavernix 0.8.2
-#                 over 0.6.2's leftovers fails, because meson 1.13.1 refuses a
-#                 directory that 1.12.1 configured; with this flag it builds.
-# Append package names to this.
-aur_sync_command: >-
-  aur sync --database {{ aur_repo_name }}
-  --no-view --no-confirm --no-sync --cleanbuild
-  --makepkg-args --skippgpcheck
-
-# The one way this repo builds a vendored PKGBUILD (packaging/<pkg>/). Run in a
-# copy of that directory, as target_user, with aur_build_environment. Flags
-# measured against aurutils 20.5.8 on 2026-10-04 with a probe package built
-# into a scratch repo:
-#   --database    into our repo by name, as aur_sync_command does
-#   --no-sync     build and repo-add only; root installs by name afterwards
-#   --noconfirm   makepkg --noconfirm
-#   --margs --skippgpcheck   what aur_sync_command passes
-#   --cleanbuild  as in aur_sync_command; these build directories persist too
-#   --new         repo-add -n. A skipped build still runs repo-add on the
-#                 package it skipped, which rewrites the database with a fresh
-#                 mtime in every entry, so the next converge's checksum
-#                 comparison in roles/system/tasks/aurutils.yml sees a changed
-#                 database and runs a full `pacman -Syy`, every time. Measured
-#                 on 2026-10-04, three builds of one probe package two seconds
-#                 apart: db sha256 changes on each skip without --new and stays
-#                 byte-identical with it, and a pkgrel bump is still added.
-# A version already in the repo is skipped, rc 0, with "skipping existing
-# package" on stderr, which is what changed_when keys on.
-aur_build_command: >-
-  aur build --database {{ aur_repo_name }}
-  --no-sync --noconfirm --new --cleanbuild --margs --skippgpcheck
-
-# aur-sync passes --syncdeps to aur-build unconditionally and offers no flag to
-# stop it, so makepkg still tries to resolve dependencies. With everything it
-# needs already installed it finds nothing missing and never escalates -- but
-# "never" should not rest on that. PACMAN_AUTH is makepkg's escalation hook and
-# AUR_PACMAN_AUTH is aurutils' own; pointing both at /bin/false turns any
-# attempt to reach for root into an immediate, legible build failure instead of
-# a sudo password prompt nobody is sitting in front of.
-aur_build_environment:
-  PACMAN_AUTH: /bin/false
-  AUR_PACMAN_AUTH: /bin/false
-  # Empty, so a build never inherits the invoking session's runtime directory.
-  #
-  # Driving the playbook over SSH as root -- what tests/test does -- gets
-  # XDG_RUNTIME_DIR=/run/user/0 from pam_systemd (/etc/pam.d/system-login:20),
-  # and `su`-ing to target_user carries it into makepkg unchanged: /etc/pam.d/su
-  # has no pam_systemd of its own to replace it. A build that consults it then
-  # addresses root's directory as the wrong user. arch-update 4.4.2 dies there --
-  # `mkdir: cannot create directory '/run/user/0': Permission denied`, exit 16 --
-  # which aborted the whole fast AUR tier.
-  #
-  # Empty rather than a directory of our own, because upstream already handles
-  # "no runtime dir": arch-update's suite wraps each case in
-  # `XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"`. That guard fires on empty as
-  # readily as on unset -- `:-`, not `-` -- so the build lands in /tmp and
-  # passes. Measured through Ansible's own environment:, which sets the variable
-  # to an empty string rather than removing it: the child sees SET=[] and
-  # `${XDG_RUNTIME_DIR:-/tmp}` evaluates to /tmp.
-  #
-  # This is a harness fix with a deliberately small production footprint. The
-  # real service never had the problem: gatherd-async.service is a system unit
-  # with neither Environment= nor PAMName=, so it has no XDG_RUNTIME_DIR to leak,
-  # and arch-update 4.4.0 duly built under it on 2026-09-15. Clearing one
-  # inherited name is not the capability boundary PACMAN_AUTH draws above --
-  # XDG_STATE_HOME, XDG_CACHE_HOME and TMPDIR are inherited the same way and are
-  # still live. It fixes the one variable measured to break a build.
-  XDG_RUNTIME_DIR: ""
 
 # Chromium extensions loaded into the web app profiles: every app, or only the
 # ones named in `apps`. Helium cannot install from the Web Store (the update URL

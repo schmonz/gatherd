@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Install this machine's fleet packages, as many as can be had.
+
+Fetches (gatherd-fetch-fleet), then installs whatever is offered and not
+installed yet. A package that is already here is left at its version: upgrades
+come with everybody else's, through arch-update.
+
+One transaction for all of them, because each runs every pacman hook. If that
+fails, one each, so that a bad package costs only itself.
+
+Usage: gatherd-install-fleet NAME...     (as root)
+       Prints {"installed": [], "present": [], "missing": [], "failed": []}.
+       missing: not to be had now. failed: had, but pacman would not install it.
+       Exit 0 whenever that could be worked out.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = 'gatherd-fleet'
+PACMAN = Path(os.environ.get('GATHERD_PACMAN_DB', '/var/lib/pacman'))
+PATIENCE = 600
+
+
+def lines(*command):
+    done = subprocess.run(command, capture_output=True, text=True)
+    return done.stdout.split()
+
+
+def install(names):
+    """One transaction. Return None, or what pacman said was wrong."""
+    # Somebody may be upgrading by hand. pacman itself gives up at once.
+    deadline = time.monotonic() + PATIENCE
+    while (PACMAN / 'db.lck').exists() and time.monotonic() < deadline:
+        time.sleep(0.5)
+    done = subprocess.run(['pacman', '-S', '--noconfirm', '--needed',
+                           *(f'{REPO}/{name}' for name in names)],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    return None if done.returncode == 0 else done.stderr.strip()
+
+
+def main():
+    names = list(dict.fromkeys(sys.argv[1:]))
+    # Its exit status is not needed: what pacman is offered afterwards says
+    # everything, including about earlier runs.
+    subprocess.run([str(Path(__file__).resolve().parent / 'gatherd-fetch-fleet'),
+                    '--want', *names], stdout=subprocess.DEVNULL)
+    here = set(lines('pacman', '-Qq'))
+    offered = set(lines('pacman', '-Slq', REPO))
+    todo = [name for name in names if name not in here and name in offered]
+    failed = []
+    if todo and install(todo):
+        for name in todo:
+            trouble = install([name])
+            if trouble:
+                print(f'{name}: {trouble}', file=sys.stderr)
+                failed.append(name)
+    print(json.dumps({
+        'installed': [name for name in todo if name not in failed],
+        'present': [name for name in names if name in here],
+        'missing': [name for name in names if name not in here and name not in offered],
+        'failed': failed}))
+
+
+if __name__ == '__main__':
+    main()

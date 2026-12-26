@@ -1,0 +1,85 @@
+---
+# Machines converged before the fleet existed built their own packages into a
+# local repository, [gatherd-aur], and never pruned it: 8.4G on one of them.
+#
+# Only once every fleet package is here, because until then this is the only
+# place some of them can be reinstalled from. pacman.conf first, so that pacman
+# never sees a registered repository without its database.
+
+- name: Unregister the old local AUR repository
+  ansible.builtin.blockinfile:
+    path: /etc/pacman.conf
+    marker: "# {mark} ANSIBLE MANAGED BLOCK gatherd local AUR repository"
+    state: absent
+
+- name: Delete what the old local AUR repository left behind
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/lib/pacman/sync/gatherd-aur.db
+    - /var/cache/gatherd-aur
+    - "{{ target_home }}/.cache/aurutils"
+    - "{{ target_home }}/.cache/gatherd/vendored"
+    - "{{ target_home }}/.cache/gatherd/aurutils"
+
+# These were declared, and so marked as explicitly installed, because a package
+# built here could not ask for its own dependencies. Now they are ordinary
+# dependencies, and saying so keeps gatherd-assert-packages-declared from naming
+# every one of them. Only those something still requires: what is left over, like
+# a compiler, is for a human to keep or remove.
+- name: Let go of the dependencies gatherd used to declare
+  ansible.builtin.shell: |
+    for p in $(pacman -Qeq); do
+      case " {{ formerly_declared | join(' ') }} " in *" $p "*) ;; *) continue ;; esac
+      LC_ALL=C pacman -Qi "$p" | grep -q '^Required By *: None$' || echo "$p"
+    done | xargs -r pacman -D --asdeps
+  register: _let_go
+  changed_when: _let_go.stdout != ''
+  vars:
+    formerly_declared:
+      - archlinux-contrib
+      - cmake
+      - dbus-glib
+      - ddcutil
+      - dkms
+      - edk2-ovmf
+      - fuse2
+      - glib2-devel
+      - glm
+      - go
+      - gsl
+      - gum
+      - htmlq
+      - innoextract
+      - libayatana-appindicator
+      - libconfig
+      - libfprint
+      - libiio
+      - libxkbcommon
+      - libxss
+      - linux-api-headers
+      - meson
+      - ninja
+      - pacutils
+      - pam_wrapper
+      - perl-json-xs
+      - python-colorama
+      - python-cryptography
+      - python-dbusmock
+      - python-pyusb
+      - python-setuptools
+      - python-yaml
+      - rpcsvc-proto
+      - rust
+      - scdoc
+      - sssd
+      - ttf-droid
+      - virtiofsd
+      - vulkan-headers
+      - xcb-util-cursor
+      - xcb-util-image
+      - xcb-util-keysyms
+      - xcb-util-wm
+      - xdg-user-dirs
+      - yaml-cpp

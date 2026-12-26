@@ -4,3 +4,4 @@
 .yaks
 .claude/
 .idea/
+__pycache__/

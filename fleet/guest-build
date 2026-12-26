@@ -354,7 +354,11 @@ class Fleet:
         (empty / 'local').mkdir(parents=True)
         # EndeavourOS's repository as well, which this VM does not otherwise use.
         # Unchecked here and checked where it counts: on the machine, by pacman.
-        config.write_text((ETC / 'pacman.conf').read_text() +
+        # And without this VM's caches, or pacman would leave in them whatever is
+        # already there, and not put it where the stick is filled from.
+        settings = (ETC / 'pacman.conf').read_text()
+        caches = re.findall(r'^CacheDir\s*=\s*(\S+)', settings, re.M) or ['/var/cache/pacman/pkg/']
+        config.write_text(re.sub(r'^CacheDir.*\n', '', settings, flags=re.M) +
                           '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n'
                           '\n[endeavouros]\nSigLevel = Never\n'
                           'Server = https://mirror.alpix.eu/endeavouros/repo/$repo/$arch\n')
@@ -372,6 +376,10 @@ class Fleet:
             with open(log, 'a') as out:
                 out.write(asked.stdout + asked.stderr)
             return
+        for file in wanted:
+            for cached in (Path(cache) / file for cache in caches):
+                if cached.exists() and cached.parent.resolve() != target and not (target / file).exists():
+                    subprocess.run(['sudo', 'cp', str(cached), f'{cached}.sig', str(target)], check=False)
         # No dependencies this time: the list above is the whole of it.
         if not run(['sudo', 'pacman', '-Sw', '--noconfirm', '-dd', *options, '--cachedir',
                     str(target), *sorted(wanted.values())], log, limit=LIMIT * 2):
@@ -379,7 +387,11 @@ class Fleet:
         for path in target.iterdir():
             if path.name.removesuffix('.sig') not in wanted:
                 subprocess.run(['sudo', 'rm', '-rf', str(path)], check=False)
-        if all((target / file).exists() for file in wanted):
+        absent = sorted(file for file in wanted if not (target / file).exists())
+        if absent:
+            with open(log, 'a') as out:
+                out.write('never arrived: ' + ' '.join(absent) + '\n')
+        else:
             whole.write_text('\n'.join(sorted(wanted)) + '\n')
 
     def results(self, found):

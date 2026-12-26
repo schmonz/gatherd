@@ -78,7 +78,9 @@ if a[0] == '-Sp' and '--dbpath' in a:
         print('gatherd-fleet' if n in entries() else 'core', n + '-1-1-any.pkg.tar.zst', n)
 if a[0] == '-Sw':
     d = Path(a[a.index('--cachedir') + 1])
+    caches = [d] + [Path(l.split('=')[1].strip()) for l in open(a[a.index('--config') + 1]) if l.startswith('CacheDir')]
     for n in names:
+        if any((c / (n + '-1-1-any.pkg.tar.zst')).exists() for c in caches): continue
         for x in ('', '.sig'): (d / (n + '-1-1-any.pkg.tar.zst' + x)).write_text('')
 if a[0] == '-S':
     if missing: sys.exit(1)
@@ -430,8 +432,14 @@ w.done()
 # The official packages a repave downloads, for the stick.
 w = World(one='1-1')
 (w.dir / 'official/stale-1-1-any.pkg.tar.zst').write_text('')
+(w.dir / 'cache').mkdir()
+(w.dir / 'etc/pacman.conf').write_text(f"[options]\nCacheDir = {w.dir / 'cache'}/\n")
+for x in ('', '.sig'):
+    (w.dir / f'cache/base-one-1-1-any.pkg.tar.zst{x}').write_text('mine')
 w.night()
 got = sorted(p.name for p in (w.dir / 'official').glob('*.zst'))
+check('one the VM has already downloaded for itself is copied, not fetched again',
+      (w.dir / 'official/base-one-1-1-any.pkg.tar.zst').read_text() == 'mine', w.log)
 check('the base system and what gatherd adds are collected',
       got == [n + '-1-1-any.pkg.tar.zst' for n in ('base-one', 'eos-only', 'official-one')], got)
 check('with their signatures', (w.dir / 'official/base-one-1-1-any.pkg.tar.zst.sig').exists())

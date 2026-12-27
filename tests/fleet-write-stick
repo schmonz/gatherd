@@ -51,6 +51,8 @@ printf '%s  file://%s/upstream/arch.iso\n' "$(sha256sum "$WORK/upstream/arch.iso
 S="$WORK/stick"; mkdir "$S"
 write() { "$SCRIPT" "$S" > "$WORK/out" 2>&1; }
 
+FLEET_STICK_STOP_BEFORE=iso refute "can interrupt the first ISO copy" write
+refute "no menu points to a missing image" test -e "$S/boot/grub/grub.cfg"
 assert "a stick is written" write
 assert "with the fleet packages the manifest names" cmp -s "$D/repo/x86_64/one-1-1-any.pkg.tar.zst" "$S/fleet/one-1-1-any.pkg.tar.zst"
 assert "and their signatures" test -s "$S/fleet/one-1-1-any.pkg.tar.zst.sig"
@@ -66,10 +68,13 @@ refute "no secret is on it" grep -rq SECRET "$S"
 assert "the Arch image is on it" cmp -s "$WORK/upstream/arch.iso" "$S/boot/arch.iso"
 assert "and a boot menu" cmp -s "$REPO/installer/grub.cfg" "$S/boot/grub/grub.cfg"
 assert "and the installer" test -x "$S/installer/install"
+echo replaced > "$S/boot/arch.iso"
+FLEET_STICK_FS="ext4 rw 500 GATHERD" assert "reuse the space of a damaged ISO" write
+assert "the replacement matches the pin" cmp -s "$WORK/upstream/arch.iso" "$S/boot/arch.iso"
 mv "$WORK/upstream/arch.iso" "$WORK/good"
 assert "the image is downloaded once" write
 echo altered > "$WORK/upstream/arch.iso"
-cp -r "$S" "$WORK/good-stick"
+cp -R "$S" "$WORK/good-stick"
 sed -i 's/^[a-f0-9]*/0000000000000000000000000000000000000000000000000000000000000000/' "$WORK/pin"
 refute "a bad image is refused" write
 assert "a failed refresh leaves a good stick alone" diff -rq "$S" "$WORK/good-stick"
@@ -110,7 +115,7 @@ refute "without calling it complete" test -e "$S/COMPLETE"
 mv "$WORK/upstream/gone" "$WORK/upstream/ext.crx"; write
 
 for fs in "exfat rw 999999999 GATHERD" "ext4 ro 999999999 GATHERD" "ext4 rw 0 GATHERD" "ext4 rw 999999999 home" "ext4 rw 999999999 "; do
-    cp -r "$S" "$WORK/was"
+    cp -R "$S" "$WORK/was"
     export FLEET_STICK_FS="$fs"
     echo "$RANDOM" > "$D/official/more-1-1-any.pkg.tar.zst"
     refute "a stick that is '$fs' is refused" write

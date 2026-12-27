@@ -34,6 +34,23 @@ for facts in "disk sata 0" "disk nvme 0" "disk usb 0" "part usb 1" "rom usb 1"; 
 done
 refute "typing something else stops it" make "disk usb 1" yes
 assert "  and nothing is written" cmp -s "$IMG" "$WORK/before"
+mkdir "$WORK/bin"
+REAL_GRUB=$(command -v grub-mkstandalone)
+export REAL_GRUB IMG
+cat >"$WORK/bin/grub-mkstandalone" <<'SWAP'
+#!/bin/bash
+if [[ ! -e $IMG.old ]]; then
+    mv "$IMG" "$IMG.old"
+    cp --sparse=always "$IMG.old" "$IMG"
+fi
+exec "$REAL_GRUB" "$@"
+SWAP
+chmod +x "$WORK/bin/grub-mkstandalone"
+PATH="$WORK/bin:$PATH" refute "a substituted disk is refused" make "disk usb 1" usb
+assert "the replacement is untouched" cmp -s "$IMG" "$WORK/before"
+mv "$IMG.old" "$IMG"
+FLEET_STICK_MOUNTS=/media/usb refute "mounted child is refused" make "disk usb 1" usb
+assert "mounted media is untouched" cmp -s "$IMG" "$WORK/before"
 assert "typing the name back makes a stick" make "disk usb 1" "$(basename "$IMG")"
 assert "partition 1 is GRUB's, 1 MB"  part 1 EF02 2048
 assert "partition 2 is EFI, 64 MB"    part 2 EF00 131072

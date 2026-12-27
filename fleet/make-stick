@@ -7,17 +7,24 @@ die() { echo "make-stick: $*" >&2; exit 1; }
 [[ $# == 1 ]] || die "give the whole USB device, e.g. /dev/sdX"
 disk=$(realpath -e -- "$1")
 device=false
-if [[ -b $disk ]]; then
+[[ -b $disk || -f $disk ]] || die "expected a USB disk or an image file"
+[[ -w $disk ]] || die "cannot write $disk; try sudo"
+# Keep the selected inode open across the confirmation prompt.
+exec 9<"$disk"
+selected=/proc/$$/fd/9
+if [[ -b $selected ]]; then
     device=true
+    generation=$(blockdev --getdiskseq "$selected")
     facts=$(lsblk -dnro TYPE,TRAN,RM "$disk")
     [[ $(blockdev --getss "$disk") == 512 ]] || die "need 512-byte sectors (try sudo if access denied)"
-elif [[ -f $disk && $(stat -c %h "$disk") == 1 ]]; then
+elif [[ -f $selected && $(stat -Lc %h "$selected") == 1 ]]; then
+    [[ -v FLEET_STICK_FACTS || $(stat -Lc %b "$selected") == 0 ]] ||
+        die "use an empty sparse file for an image"
     facts=${FLEET_STICK_FACTS-disk usb 1}
 else
     die "expected a USB disk or a private image file"
 fi
 [[ $facts == 'disk usb 1' ]] || die "$disk ($facts) is not a removable USB disk"
-[[ -w $disk ]] || die "cannot write $disk; try sudo"
 for tool in grub-mkstandalone sgdisk mcopy mmd mkfs.vfat mkfs.ext4 python3; do
     command -v "$tool" >/dev/null || die "missing $tool; install grub, gdisk (gptfdisk), mtools, dosfstools, e2fsprogs and python3"
 done
@@ -73,14 +80,19 @@ if $device || [[ -v FLEET_STICK_FACTS ]]; then
     read -r -p "ERASE ALL OF $disk? Type ${disk##*/} to confirm: " answer
     [[ $answer == "${disk##*/}" ]] || die "cancelled"
 fi
+[[ $disk -ef $selected ]] || die "$disk was replaced"
+# Keep udev from offering the new partitions to the desktop mid-write.
+flock -n 9 || die "$disk is busy"
 if $device; then
-    # Keep udev from offering the new partitions to the desktop mid-write.
-    exec 9<>"$disk"
-    flock -n 9 || die "$disk is busy"
+    [[ $(blockdev --getdiskseq "$disk") == "$generation" &&
+       $(lsblk -dnro TYPE,TRAN,RM "$disk") == 'disk usb 1' ]] || die "$disk changed"
     mounts=$(lsblk -nr -o MOUNTPOINTS "$disk")
-    [[ -z $mounts ]] || die "unmount $disk and its partitions first"
-    blockdev --rereadpt "$disk" || die "$disk is busy"
+else
+    mounts=${FLEET_STICK_MOUNTS:-}
 fi
+[[ -z $mounts ]] || die "unmount $disk and its partitions first"
+disk=$selected
+if $device; then blockdev --rereadpt "$disk" || die "device is busy"; fi
 sgdisk --zap-all "$disk"
 sgdisk -n1:2048:+1M -t1:ef02 -n2:4096:+64M -t2:ef00 -n3:135168:0 -t3:8300 "$disk"
 sectors=$(sgdisk -i 3 "$disk" | awk '/Partition size:/ {print $3}')

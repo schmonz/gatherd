@@ -24,7 +24,7 @@ trap cleanup EXIT
 cd "$work"
 truncate -s 8G sata.img
 make_image() {
-    truncate -s 8G "$1"
+    truncate -s 8000000000 "$1"
     FLEET_STICK_CONTENTS="$2" "$repo/fleet/make-stick" "$1" >make.log || {
         cat make.log
         exit 1
@@ -38,7 +38,7 @@ prepare() {
     fi
     if [[ ! -d tree ]]; then
         mkdir tree
-        FLEET_STICK_FS='ext4 rw 99999999 GATHERD' "$repo/fleet/write-stick" "$work/tree"
+        FLEET_STICK_FS='ext4 rw 7150 GATHERD' "$repo/fleet/write-stick" "$work/tree"
     fi
     if [[ $1 == incomplete ]]; then
         mv tree/COMPLETE .

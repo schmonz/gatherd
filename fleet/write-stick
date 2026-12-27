@@ -151,7 +151,11 @@ need=$({ copy_fleet --dry-run --stats --no-h; copy_official --dry-run --stats --
 copy_iso=no
 if ! verified "$STICK/boot/arch.iso"; then
     copy_iso=yes
-    need=$((need + ($(stat -c %s "$iso") + 1048575) / 1048576))
+    extra=$(stat -c %s "$iso") || die "cannot size the Arch image"
+    if [ -f "$STICK/boot/arch.iso" ]; then
+        extra=$((extra - $(stat -c %b "$STICK/boot/arch.iso") * 512))
+    fi
+    if (( extra > 0 )); then need=$((need + (extra + 1048575) / 1048576)); fi
 fi
 [ "$free" -ge "$need" ] || die "$STICK has $free MB free and needs $need"
 
@@ -159,13 +163,19 @@ echo "write-stick: writing to $STICK"
 rm -f "$STICK/COMPLETE" || die "cannot invalidate the old stick"
 mkdir -p "$STICK"/{fleet,official,files,boot/grub,installer} || die "cannot write to $STICK"
 rsync -rtpc --delete "$HERE/../installer/" "$STICK/installer/" || die "cannot copy the installer"
-rsync -tc "$HERE/../installer/grub.cfg" "$STICK/boot/grub/grub.cfg" ||
-    die "cannot copy the installer"
 if [ "$copy_iso" = yes ]; then
+    # Leave GRUB's empty-stick message in charge until the ISO is usable.
+    rm -f "$STICK/boot/grub/grub.cfg" || die "cannot retire the boot menu"
+    sync -f "$STICK" || die "cannot sync the stick"
+    rm -f "$STICK/boot/arch.iso" || die "cannot release the old image"
+    stop_before iso
     rsync -tI "$iso" "$STICK/boot/arch.iso" || die "cannot copy the Arch image"
     verified "$STICK/boot/arch.iso" ||
         die "cannot copy the Arch image"
+    sync -f "$STICK" || die "cannot sync the Arch image"
 fi
+rsync -tc "$HERE/../installer/grub.cfg" "$STICK/boot/grub/grub.cfg" ||
+    die "cannot copy the installer"
 copy_fleet || die "cannot copy the fleet packages"
 for file in "$STICK/fleet"/*; do # --files-from and --delete do not go together
     grep -qxF -- "${file##*/}" "$LIST" || rm -f "$file"

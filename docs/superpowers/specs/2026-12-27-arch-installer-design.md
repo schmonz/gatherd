@@ -1,7 +1,7 @@
 # gatherd's Own Arch Installer — Design
 
 **Date:** 2026-12-27
-**Status:** For review. Not implemented.
+**Status:** Approved 2026-12-27. Step 1 is planned in `plans/2026-12-27-bootable-stick.md`.
 **Supersedes:** `plans/2026-06-29-arch-bootstrap-migration.md`
 **Related:** `specs/2026-06-29-travel-repave-design.md`,
 `specs/2026-09-15-fleet-package-repo-design.md`, `plans/2026-06-29-self-naming-hostname.md`

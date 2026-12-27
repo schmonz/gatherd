@@ -1,2 +1,15 @@
 #!/bin/bash
-echo "Gatherd stick booted."
+STICK=${STICK:-/run/archiso/img_dev}
+# Arch copies this script to /tmp before executing it.
+# shellcheck source=installer/look.sh
+if source "$STICK/installer/look.sh"; then
+    report=$(look_report)
+    printf '%s\n' "$report"
+    if [[ -c /dev/virtio-ports/gatherd.test ]]; then
+        printf '%s\nEND\n' "$report" >/dev/virtio-ports/gatherd.test
+    fi
+else
+    echo 'This stick is damaged. Run fleet/write-stick again.'
+fi
+read -r -p 'Enter to turn off, s for a shell: ' answer
+if [[ $answer != s ]]; then systemctl poweroff; fi

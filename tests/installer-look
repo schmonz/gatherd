@@ -1,0 +1,67 @@
+#!/bin/bash
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export SYS=$work/sys PROC=$work/proc STICK=$work/stick PATH=$work:$PATH
+mkdir -p "$SYS/firmware/efi" "$PROC" "$STICK"/{official,fleet}
+# shellcheck source=installer/look.sh
+source "$(dirname "$0")/../installer/look.sh"
+cd "$work"
+echo 'MemTotal: 983040 kB' >proc/meminfo
+echo 'built_at 2030-01-01T00:00:00Z' >stick/COMPLETE
+echo 'abcd  bash.pkg.tar.zst' >stick/SHA256SUMS
+echo ' "filename": "app.pkg.tar.zst",' >stick/fleet/manifest.asc
+touch stick/official/bash.pkg.tar.zst stick/fleet/app.pkg.tar.zst{,.sig}
+printf '#!/bin/bash\necho /dev/sdb3\n' >findmnt
+printf '#!/bin/bash\necho "00:01.0 VGA compatible controller: Test GPU"\necho "00:02.0 Ethernet controller: Test NIC"\n' >lspci
+cat >'date' <<'DATE'
+#!/bin/bash
+case "$1" in
+    +%s) cat now ;;
+    -s) echo "$2" >set-to ;;
+    *) /usr/bin/date "$@" ;;
+esac
+DATE
+cat >lsblk <<'LS'
+#!/usr/bin/python3
+import json
+print(json.dumps({"blockdevices": [
+    dict(path="/dev/sdb", type="disk", children=[dict(path="/dev/sdb3")]),
+    dict(path="/dev/zram0", type="disk"),
+    dict(path="/dev/loop0", type="loop"),
+    dict(path="/dev/sr0", type="rom"),
+] + [dict(path="/dev/sd"+c, size="50G", type="disk", model=None if c=="a" else "M"*90,
+          children=[] if c=="a" else [dict(path="/dev/sd"+c+"1", fstype="ext4")])
+     for c in open("disks").read().strip()]}))
+LS
+chmod +x date lsblk findmnt lspci
+echo ac >disks
+echo 1420070400 >now
+check() { grep -Fq "$1" <<< "$2" || { echo "Missing $1 in $2"; exit 1; }; }
+check UEFI "$(look_firmware)"
+rmdir sys/firmware/efi
+check BIOS "$(look_firmware)"
+[[ $(look_disks | wc -l) == 2 ]]
+check $'/dev/sda\t50G\tunknown\tempty' "$(look_disks)"
+report=$(look_report)
+check 'Ready to install.' "$report"
+check 'Test NIC' "$report"
+check 'Test GPU' "$report"
+check 'Clock moved' "$report"
+grep -qx '@1893456000' set-to
+rm set-to
+echo 2000000000 >now
+echo acde >disks
+look_report | awk 'length>80 {exit 1} END {if(NR>24) exit 1}'
+[[ ! -e set-to ]]
+echo 'MemTotal: 524288 kB' >proc/meminfo
+check 'Not ready: this machine has 512 MB of memory, and needs 1 GB' "$(look_report)"
+echo 'MemTotal: 983040 kB' >proc/meminfo
+: >disks
+check 'Not ready: no disk to install on' "$(look_report)"
+rm stick/official/bash* stick/fleet/app*
+if look_stick >missing; then exit 1; fi
+check '2 packages are missing from the stick' "$(cat missing)"
+rm stick/COMPLETE
+check 'the stick was never finished; run fleet/write-stick again' "$(look_report)"
+echo 'ok   installer report'

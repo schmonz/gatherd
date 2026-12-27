@@ -53,7 +53,19 @@ Compiling and repackaging AUR software is too much for the machines gatherd is m
 
 ### Before you travel
 
-`fleet/write-stick`, on the same machine, fills a USB stick with nearly everything a repave downloads. Leave it plugged in while you install, and a hotel's network only has to supply package lists, whatever changed since, and the installer's own base system. Run it again just before leaving, since a fresher stick saves more. With no suitable stick plugged in, it prints how to make one.
+On the fleet builder, prepare an 8 GB or larger removable USB stick once.
+**This erases the entire stick.** Identify it with
+`lsblk -o NAME,SIZE,MODEL,TRAN,RM,MOUNTPOINTS`, unmount its partitions, then
+run `sudo fleet/make-stick /dev/sdX` with the whole disk's name. Unplug it
+and plug it back in. On Mint the tools come from `gdisk`, `grub-pc-bin`,
+`grub-efi-amd64-bin`, `mtools`, `dosfstools` and `e2fsprogs`.
+
+Run `fleet/write-stick` before each trip and unmount the stick when done.
+It also refreshes older ext4 sticks labelled `GATHERD`. Leave the stick
+plugged in during the EndeavourOS install to save most of the downloads.
+Booting the new stick itself with Secure Boot off only reports hardware and
+checks the packages. Even when it says “Ready to install.”, use EndeavourOS
+to install for now.
 
 ## After install
 

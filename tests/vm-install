@@ -1,0 +1,106 @@
+#!/bin/bash
+# Boot the real stick without giving the guest any host devices or a network.
+# Usage: tests/vm-install [--list | scenario...]
+set -euo pipefail
+export PATH=$PATH:/usr/sbin LC_ALL=C
+repo=$(cd "$(dirname "$0")/.." && pwd)
+scenarios=(bios uefi clock incomplete unfilled)
+if [[ ${1:-} == --list ]]; then printf '%s\n' "${scenarios[@]}"; exit; fi
+if (( ! $# )); then set -- "${scenarios[@]}"; fi
+dir=${GATHERD_FLEET_DIR:-$HOME/.local/share/gatherd-fleet}
+work=$(mktemp -d "$dir/images/install.XXXXXX")
+screens=$(mktemp -d)
+echo "Screenshots and reports: $screens"
+pid=
+stop() {
+    if [[ -n $pid ]]; then
+        kill "$pid" 2>/dev/null || :
+        wait "$pid" || :
+        pid=
+    fi
+}
+cleanup() { stop; rm -rf "$work"; }
+trap cleanup EXIT
+cd "$work"
+truncate -s 8G sata.img
+make_image() {
+    truncate -s 8G "$1"
+    FLEET_STICK_CONTENTS="$2" "$repo/fleet/make-stick" "$1" >make.log || {
+        cat make.log
+        exit 1
+    }
+}
+prepare() {
+    if [[ $1 == unfilled ]]; then
+        make_image empty.img ''
+        image=empty.img
+        return
+    fi
+    if [[ ! -d tree ]]; then
+        mkdir tree
+        FLEET_STICK_FS='ext4 rw 99999999 GATHERD' "$repo/fleet/write-stick" "$work/tree"
+    fi
+    if [[ $1 == incomplete ]]; then
+        mv tree/COMPLETE .
+        make_image unfinished.img tree
+        mv COMPLETE tree/
+        image=unfinished.img
+    else
+        image=full.img
+        if [[ ! -f $image ]]; then make_image "$image" tree; fi
+    fi
+}
+boot() {
+    local scenario=$1 ram=2048 firmware=BIOS seconds=180
+    local report=$screens/$1.txt screen=$screens/$1.ppm
+    local -a extra=()
+    case $scenario in
+        bios) ram=1024 ;;
+        uefi)
+            firmware=UEFI
+            cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
+            extra=(-drive "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd"
+                   -drive "if=pflash,format=raw,file=vars.fd") ;;
+        clock) extra=(-rtc base=2015-01-01) ;;
+        incomplete) ;;
+        unfilled) seconds=20 ;;
+        *) echo "Unknown scenario: $scenario" >&2; exit 1 ;;
+    esac
+    echo "Booting $scenario"
+    prepare "$scenario"
+    cp --reflink=auto --sparse=always "$image" usb.img
+    : >"$report"
+    qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 2 -m "$ram" \
+        -display none -nic none -monitor unix:monitor,server=on,wait=off "${extra[@]}" \
+        -drive id=d,if=none,format=raw,file=sata.img -device ahci,id=a -device ide-hd,drive=d,bus=a.0 \
+        -device qemu-xhci -drive id=u,if=none,format=raw,file=usb.img \
+        -device usb-storage,drive=u,removable=on,bootindex=1 \
+        -device virtio-serial -chardev file,id=log,path="$report" \
+        -device virtserialport,chardev=log,name=gatherd.test &
+    pid=$!
+    for ((i=0; i<seconds; i++)); do
+        kill -0 "$pid"
+        if grep -qx END "$report"; then break; fi
+        sleep 1
+    done
+    echo "Screen: $screen"
+    echo "screendump $screen" | socat -t 2 - UNIX-CONNECT:monitor >/dev/null
+    test -s "$screen"
+    stop
+    cmp "$image" usb.img
+    cmp -n 8589934592 sata.img /dev/zero
+    cat "$report"
+    if [[ $scenario == unfilled ]]; then
+        test ! -s "$report"
+    else
+        grep -qx END "$report" || { echo "Timeout: see $screen"; exit 1; }
+        grep -qw "$firmware" "$report"
+        case $scenario in
+            incomplete) grep -q 'Not ready: the stick was never finished' "$report" ;;
+            clock) grep -q 'Clock moved' "$report" ;;
+            *) grep -Fxq 'Ready to install.' "$report" ;;
+        esac
+    fi
+    echo "ok   $scenario"
+}
+for scenario; do boot "$scenario"; done

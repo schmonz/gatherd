@@ -221,6 +221,10 @@ had no test at all until that rule went looking for one. Writing the test is
 always cheaper than arguing for the exemption. It runs in seconds and needs the
 network; the VM suites below are separate because they do not.
 
+`tests/vm-install` boots a USB image on pet-power-plant under BIOS and UEFI
+and checks that the report leaves both disks untouched. Run
+`tests/vm-install --list` to pick individual scenarios.
+
 `tests/vm-converge <scenario>` converges a VM with nobody watching, under a named
 condition: no network, no fleet, a captive portal, a machine from before the
 fleet. `--list` names them. It builds its own base image, needs KVM, and is meant

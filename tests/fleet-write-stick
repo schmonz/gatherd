@@ -103,7 +103,7 @@ mv "$D/official" "$D/none"
 refute "with nothing built yet, it says so" write
 mv "$D/none" "$D/official"
 FLEET_STICK_LABELS='' "$SCRIPT" > "$WORK/out" 2>&1
-assert "with no stick, it says how to make one" grep -q 'mkfs.ext4 -L GATHERD' "$WORK/out"
+assert "with no stick, it says how to make one" grep -q 'fleet/make-stick /dev/sdX' "$WORK/out"
 FLEET_STICK_LABELS='/dev/a1 /dev/b1' "$SCRIPT" > "$WORK/out" 2>&1
 assert "with two, it asks which" grep -q 'more than one' "$WORK/out"
 

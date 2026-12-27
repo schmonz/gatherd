@@ -1,0 +1,97 @@
+#!/bin/bash
+# Usage: sudo fleet/make-stick /dev/sdX
+# Tests use a pre-sized regular file and the same sector offsets.
+set -euo pipefail
+export PATH=$PATH:/usr/sbin LC_ALL=C
+die() { echo "make-stick: $*" >&2; exit 1; }
+[[ $# == 1 ]] || die "give the whole USB device, e.g. /dev/sdX"
+disk=$(realpath -e -- "$1")
+device=false
+if [[ -b $disk ]]; then
+    device=true
+    facts=$(lsblk -dnro TYPE,TRAN,RM "$disk")
+    [[ $(blockdev --getss "$disk") == 512 ]] || die "need 512-byte sectors (try sudo if access denied)"
+elif [[ -f $disk && $(stat -c %h "$disk") == 1 ]]; then
+    facts=${FLEET_STICK_FACTS-disk usb 1}
+else
+    die "expected a USB disk or a private image file"
+fi
+[[ $facts == 'disk usb 1' ]] || die "$disk ($facts) is not a removable USB disk"
+[[ -w $disk ]] || die "cannot write $disk; try sudo"
+for tool in grub-mkstandalone sgdisk mcopy mmd mkfs.vfat mkfs.ext4 python3; do
+    command -v "$tool" >/dev/null || die "missing $tool; install grub, gdisk (gptfdisk), mtools, dosfstools, e2fsprogs and python3"
+done
+for platform in i386-pc x86_64-efi; do
+    [[ -f /usr/lib/grub/$platform/modinfo.sh ]] || die "install GRUB for $platform (grub-pc-bin and grub-efi-amd64-bin on Mint)"
+done
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+contents=()
+if [[ -n ${FLEET_STICK_CONTENTS:-} ]]; then
+    contents=(-d "$(realpath -e "$FLEET_STICK_CONTENTS")")
+fi
+cd "$work"
+uuid=$(cat /proc/sys/kernel/random/uuid)
+cat >grub.cfg <<CFG
+search --no-floppy --set=root --fs-uuid $uuid
+if [ -f /boot/grub/grub.cfg ]; then
+    configfile /boot/grub/grub.cfg
+fi
+echo "This stick is empty. Run fleet/write-stick on the fleet builder."
+sleep 86400
+CFG
+modules="part_gpt part_msdos ext2 fat iso9660 loopback linux normal search search_fs_uuid probe serial terminal echo test configfile all_video sleep halt reboot"
+build() {
+    grub-mkstandalone -O "$1" --modules="$2" --install-modules="$2" \
+        --locales= --fonts= --themes= -o "$3" boot/grub/grub.cfg=grub.cfg
+}
+build i386-pc "$modules biosdisk" core.img
+build x86_64-efi "$modules" BOOTX64.EFI
+truncate -s 64M esp.img
+mkfs.vfat -F32 esp.img
+mmd -i esp.img ::/EFI ::/EFI/BOOT
+mcopy -i esp.img BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+
+# grub-bios-setup needs a block device. GRUB's boot.img points to the
+# first sector of core.img, whose block list loads the rest contiguously.
+python3 - <<'PY'
+from pathlib import Path
+import struct
+core = bytearray(Path('core.img').read_bytes())
+if len(core) > 1024**2:
+    raise SystemExit("GRUB exceeds the 1 MB BIOS partition")
+struct.pack_into('<QHH', core, 500, 2049, (len(core)-1)//512, 0x820)
+Path('core.img').write_bytes(core)
+boot = bytearray(Path('/usr/lib/grub/i386-pc/boot.img').read_bytes())
+struct.pack_into('<Q', boot, 0x5c, 2048)
+boot[0x66:0x68] = b'\x90\x90'  # use the drive number supplied by the BIOS
+Path('mbr').write_bytes(boot[:440])
+PY
+
+if $device || [[ -v FLEET_STICK_FACTS ]]; then
+    if $device; then lsblk -o NAME,SIZE,FSTYPE,LABEL,MODEL "$disk"; fi
+    read -r -p "ERASE ALL OF $disk? Type ${disk##*/} to confirm: " answer
+    [[ $answer == "${disk##*/}" ]] || die "cancelled"
+fi
+if $device; then
+    # Keep udev from offering the new partitions to the desktop mid-write.
+    exec 9<>"$disk"
+    flock -n 9 || die "$disk is busy"
+    mounts=$(lsblk -nr -o MOUNTPOINTS "$disk")
+    [[ -z $mounts ]] || die "unmount $disk and its partitions first"
+    blockdev --rereadpt "$disk" || die "$disk is busy"
+fi
+sgdisk --zap-all "$disk"
+sgdisk -n1:2048:+1M -t1:ef02 -n2:4096:+64M -t2:ef00 -n3:135168:0 -t3:8300 "$disk"
+sectors=$(sgdisk -i 3 "$disk" | awk '/Partition size:/ {print $3}')
+[[ $sectors =~ ^[0-9]+$ ]] || die "cannot determine partition size"
+dd if=/dev/zero of="$disk" bs=1M seek=66 count=1 conv=notrunc status=none
+owner=${SUDO_UID:-$(id -u)}:${SUDO_GID:-$(id -g)}
+mkfs.ext4 -q -F -L GATHERD -U "$uuid" "${contents[@]}" \
+    -E "nodiscard,offset=$((66*1024*1024)),root_owner=$owner" "$disk" "$((sectors/2))k"
+dd if=esp.img of="$disk" bs=1M seek=2 conv=notrunc status=none
+dd if=core.img of="$disk" bs=1M seek=1 conv=notrunc status=none
+dd if=mbr of="$disk" conv=notrunc status=none
+sync "$disk"
+if $device; then blockdev --rereadpt "$disk"; fi
+echo "Unplug the stick, plug it back in and run fleet/write-stick."

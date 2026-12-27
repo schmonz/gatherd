@@ -27,12 +27,12 @@ stop_before() { [ "${FLEET_STICK_STOP_BEFORE:-}" != "$1" ] || exit 9; }
 
 explain() {
     cat <<HOW
-No filesystem labelled $LABEL is plugged in. To make one, find the partition to
-use below, then run the second command with its name in place of sdX1. That
-ERASES the partition, so read it twice.
+No filesystem labelled $LABEL is plugged in. To make one, find the USB disk to
+use below, then run the second command with its name in place of sdX. That
+ERASES the entire disk, so read it twice.
 
   lsblk -o NAME,SIZE,FSTYPE,LABEL,MODEL,TRAN
-  sudo mkfs.ext4 -L $LABEL -E root_owner=$(id -u):$(id -g) /dev/sdX1
+  sudo fleet/make-stick /dev/sdX
 
 Then unplug it, plug it in again, and run this again.
 

@@ -1,0 +1,18 @@
+---
+# mosh starts over ssh, then talks UDP on a port of its own choosing, the first
+# free one from 60001. Only from the tailnet, as nothing needs it from the
+# networks a laptop visits. Every machine has the whole range rather than its own
+# peers, which keeps the rule the same everywhere.
+- name: Open the mosh ports to the tailnet
+  ansible.posix.firewalld:
+    rich_rule: >-
+      rule family="{{ item.family }}" source address="{{ item.tailnet }}"
+      port port="60000-61000" protocol="udp" accept
+    permanent: true
+    state: enabled
+  loop:
+    - family: ipv4
+      tailnet: 100.64.0.0/10
+    - family: ipv6
+      tailnet: fd7a:115c:a1e0::/48
+  notify: Reload firewall

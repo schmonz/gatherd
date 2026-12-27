@@ -134,6 +134,9 @@
   ansible.builtin.command: firewall-cmd --set-default-zone=home
   changed_when: false
 
+- name: Let the tailnet in with mosh
+  ansible.builtin.import_tasks: mosh.yml
+
 - name: Open LocalSend firewall ports
   ansible.posix.firewalld:
     port: "{{ item }}"

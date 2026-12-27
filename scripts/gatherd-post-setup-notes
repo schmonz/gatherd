@@ -498,7 +498,7 @@ section_verify() {
     verify_li 'On the T60 and the MacBook Air, `/usr/local/lib/gatherd/scripts/gatherd-measure-converge` after a repave shows CORE and REST each in minutes, and no task over a minute but the package installs.'
     verify_li 'On a new machine, a Duolingo speaking exercise works without the add-on announcing a model download. The first launch also opens two add-on setup tabs, which can be closed.'
     verify_li 'A new machine has no Zoom, Teams, JetBrains Toolbox, Codex, Antigravity or Paseo. `gatherd-opt-in` lists them, and `gatherd-opt-in zoom` installs Zoom within a few minutes.'
-    verify_li 'A new machine has mosh and Pi: `mosh --version; pi --version`.'
+    verify_li 'A new machine has Pi and mosh: `pi --version`, and from another machine on the tailnet `mosh <this machine>` opens a shell.'
     verify_li 'On a Mac with a BCM4360, WiFi works at the first boot, with no cable.'
     verify_li 'Paseo is reachable across the fleet, once `gatherd-opt-in ai-agents` has installed it: from another fleet machine, `nc -vz <this machine> 6767` succeeds.'
 }

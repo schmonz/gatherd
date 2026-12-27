@@ -213,6 +213,29 @@ old_package() { # install an empty version 0 of a package
         bsdtar --zstd -cf ../$1-0-1-any.pkg.tar.zst .PKGINFO && pacman -Udd --noconfirm ../$1-0-1-any.pkg.tar.zst" >/dev/null 2>&1
 }
 
+neighbours() { # other machines on the VM's network, by their addresses
+    in_vm 'neighbour() {
+            ip netns add $1 && ip link add $1 type veth peer name eth0 netns $1 &&
+            ip addr add $2 dev $1 nodad && ip link set $1 up &&
+            ip -n $1 addr add $3 dev eth0 nodad && ip -n $1 link set eth0 up
+        }
+        neighbour phone4 100.64.9.1/24 100.64.9.2/24
+        neighbour phone6 fd7a:115c:a1e0:9::1/64 fd7a:115c:a1e0:9::2/64
+        neighbour hotel 10.99.9.1/24 10.99.9.2/24
+        sleep 2'
+}
+
+reached_from() { # does UDP to a mosh port get in from that neighbour?
+    in_vm "at=\$(ip -o addr show dev $1 scope global | awk '{ sub(/\/.*/, \"\", \$4); print \$4 }')
+        timeout 5 python3 -c 'import socket, sys
+s = socket.socket(socket.AF_INET6 if \":\" in sys.argv[1] else socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], 60001)); s.recv(9)' \$at & sleep 1
+        ip netns exec $1 python3 -c 'import socket, sys
+s = socket.socket(socket.AF_INET6 if \":\" in sys.argv[1] else socket.AF_INET, socket.SOCK_DGRAM)
+s.sendto(b\"knock\", (sys.argv[1], 60001))' \$at
+        wait \$!"
+}
+
 fleet_complete() {
     in_vm 'pacman -Sl gatherd-fleet | grep -v installed; ! pacman -Sl gatherd-fleet | grep -qv installed &&
         [ "$(pacman -Sl gatherd-fleet | wc -l)" -ge 25 ]'
@@ -264,6 +287,10 @@ scenario_home() { # the fleet repo within reach
     assert "the speech model is in place, and no browser was started for it" in_vm \
         'cd /home/tester/.local/share/ice/waterfox-profiles/Duolingo && [ "$(du -sm storage | cut -f1)" -gt 40 ] && [ ! -e cache2 ]'
     assert "the machine is healthy" healthy
+    neighbours
+    assert "mosh gets in from the tailnet" reached_from phone4
+    assert "over IPv6 too" reached_from phone6
+    refute "but not from anywhere else" reached_from hotel
     assert "pacman can upgrade everything" in_vm 'pacman -Syu --noconfirm >/dev/null'
     assert "CORE again" core
     assert "changes nothing" unchanged core

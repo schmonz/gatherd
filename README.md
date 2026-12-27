@@ -38,7 +38,7 @@ Everything hardware-specific is autodetected per machine (see below), so an unte
 
 ## Which customizations?
 
-- **Apps**: 1Password, Helium browser (default), Tailscale, Private Internet Access VPN, LocalSend, Vesktop (Discord), Signal, Slack, LibreOffice/AbiWord, Apostrophe + Dawn (writing), rclone, Claude Code + Desktop + Cowork, btop, tmux, tig, etckeeper, fastfetch, glow, the_silver_searcher, github-cli, qemu, and more
+- **Apps**: 1Password, Helium browser (default), Tailscale, Private Internet Access VPN, LocalSend, Vesktop (Discord), Signal, Slack, LibreOffice/AbiWord, Apostrophe + Dawn (writing), rclone, Claude Code + Desktop + Cowork, Pi (coding agent), mosh, btop, tmux, tig, etckeeper, fastfetch, glow, the_silver_searcher, github-cli, qemu, and more
 - **Apps on request**, because they are large and most machines don't need them: Zoom, Teams, JetBrains Toolbox, and Codex + Antigravity + Paseo. `gatherd-opt-in` lists them, and `gatherd-opt-in zoom` installs one. A machine that already has one keeps it
 - **Web apps**: a shelf of LLM chats installed as standalone Helium web apps (ChatGPT, Gemini, Grok, Perplexity, DeepSeek, Copilot, Le Chat, Meta AI, HuggingChat, Poe, Lumo)
 - **System**: Tailscale with DNS push and firewall; PIA VPN; CUPS printing; etckeeper for `/etc`; fastest-mirror sorting; Sway autologin via greetd; Timeshift BTRFS snapshots (hourly + pre-upgrade autosnap); TLP power management; fingerprint auth for `sudo`; `arch-update`; NFS client (autofs over Tailscale); firmware updates via fwupd

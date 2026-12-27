@@ -134,6 +134,7 @@ rest_packages:
   - blueman
   # networking
   - gvfs-dnssd
+  - mosh
   - nfs-utils
   - tailscale
   # firmware updates
@@ -287,6 +288,8 @@ aur_slow_packages:
   # Anthropic's official .deb and declares conflicts=(claude claude-desktop-bin),
   # so it is the replacement rather than a fork.
   - claude-desktop
+  # coding agent for the terminal
+  - pi
 
 # Built like the rest, installed only where asked for, with `gatherd-opt-in`, or
 # where they already are. 1.25 GB to download between them (2026-12-26), a third of

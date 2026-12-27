@@ -9,6 +9,8 @@
 # anything. With no such stick plugged in, it prints how to make one.
 #
 # What it writes (scripts/gatherd-stick is what reads it):
+#   boot/       Arch image and GRUB menu
+#   installer/  the report started by the image
 #   fleet/      the current fleet packages and their signed manifest
 #   official/   the official packages a repave installs, base system included
 #   SHA256SUMS  of official/, so that a machine can tell which are still sound
@@ -21,6 +23,7 @@ set -u
 DIR="${GATHERD_FLEET_DIR:-$HOME/.local/share/gatherd-fleet}"
 REPO="$DIR/repo/x86_64"
 LABEL=GATHERD
+HERE=$(cd "$(dirname "$0")" && pwd)
 
 die() { printf 'write-stick: %s\n' "$*" >&2; exit 1; }
 stop_before() { [ "${FLEET_STICK_STOP_BEFORE:-}" != "$1" ] || exit 9; }
@@ -77,6 +80,23 @@ for extension in gv['web_app_extensions']:
 PY
 }
 
+verified() {
+    [ -f "$1" ] && [ "$(sha256sum <"$1" | cut -d' ' -f1)" = "$sum" ]
+}
+
+arch_image() {
+    local image="$DIR/images/$sum.iso"
+    mkdir -p "$DIR/images" || return 1
+    if ! verified "$image"; then
+        if ! curl -fSL --max-time 1800 -o "$image.part" "$url" ||
+            ! verified "$image.part" || ! mv "$image.part" "$image"; then
+            rm -f "$image.part"
+            return 1
+        fi
+    fi
+    echo "$image"
+}
+
 published() { # the files the manifest names, and what vouches for them
     echo manifest.asc
     sed -n 's/^ *"filename": "\(.*\)",\{0,1\}$/\1\n\1.sig/p' "$REPO/manifest.asc"
@@ -88,7 +108,7 @@ if [ $# -gt 0 ]; then STICK=$1; else STICK=$(find_stick) || exit 1; fi
 [ -d "$STICK" ] || die "$STICK is not a directory"
 # This deletes what does not belong, so be sure of where.
 [ -n "${FLEET_STICK_FS:-}" ] || mountpoint -q "$STICK" || die "$STICK is not where a stick is mounted"
-for part in fleet official files; do
+for part in fleet official files boot boot/grub boot/arch.iso boot/grub/grub.cfg installer SHA256SUMS COMPLETE.part; do
     [ ! -L "$STICK/$part" ] || die "$STICK/$part leads somewhere else; this is not a stick made here"
 done
 
@@ -109,6 +129,16 @@ fi
 exec 9> "$DIR/lock"
 flock -n 9 || { echo "write-stick: a build is running; waiting for it to finish"; flock 9; }
 
+if [ -z "${FLEET_STICK_FS:-}" ]; then
+    source=$(findmnt -nro SOURCE --target "$STICK")
+    parent=$(lsblk -dnro PKNAME "$source")
+    if [ -z "$parent" ] || ! lsblk -nro PARTTYPE "/dev/$parent" | grep -qi '^c12a7328-f81f-11d2-ba4b-00a0c93ec93b$'; then
+        echo "This stick will not boot. Use fleet/make-stick to make a bootable one." >&2
+    fi
+fi
+read -r sum url < "${FLEET_ARCH_IMAGE:-$HERE/arch-image}" || die "cannot read Arch image pin"
+[[ $sum =~ ^[0-9a-f]{64}$ ]] || die "invalid Arch image pin"
+iso=$(arch_image) || die "cannot fetch and verify the Arch image"
 LIST=$(mktemp)
 trap 'rm -f "$LIST"' EXIT
 published > "$LIST"
@@ -118,11 +148,24 @@ copy_official() { rsync -rt --delete --exclude='.*' "$@" "$DIR/official/" "$STIC
 # What rsync would send, and half a gigabyte for the rest and for ext4 itself.
 need=$({ copy_fleet --dry-run --stats --no-h; copy_official --dry-run --stats --no-h; } 2>/dev/null |
     awk -F: '/^Total transferred file size/ { gsub(/[^0-9]/, "", $2); s += $2 } END { print int(s / 1048576) + 500 }')
+copy_iso=no
+if ! verified "$STICK/boot/arch.iso"; then
+    copy_iso=yes
+    need=$((need + ($(stat -c %s "$iso") + 1048575) / 1048576))
+fi
 [ "$free" -ge "$need" ] || die "$STICK has $free MB free and needs $need"
 
 echo "write-stick: writing to $STICK"
-rm -f "$STICK/COMPLETE"
-mkdir -p "$STICK"/{fleet,official,files} || die "cannot write to $STICK"
+rm -f "$STICK/COMPLETE" || die "cannot invalidate the old stick"
+mkdir -p "$STICK"/{fleet,official,files,boot/grub,installer} || die "cannot write to $STICK"
+rsync -rtpc --delete "$HERE/../installer/" "$STICK/installer/" || die "cannot copy the installer"
+rsync -tc "$HERE/../installer/grub.cfg" "$STICK/boot/grub/grub.cfg" ||
+    die "cannot copy the installer"
+if [ "$copy_iso" = yes ]; then
+    rsync -tI "$iso" "$STICK/boot/arch.iso" || die "cannot copy the Arch image"
+    verified "$STICK/boot/arch.iso" ||
+        die "cannot copy the Arch image"
+fi
 copy_fleet || die "cannot copy the fleet packages"
 for file in "$STICK/fleet"/*; do # --files-from and --delete do not go together
     grep -qxF -- "${file##*/}" "$LIST" || rm -f "$file"
@@ -149,6 +192,7 @@ sync -f "$STICK" || die "the stick will not hold what was written to it"
 {
     sed -n 's/^ *"built_at": "\(.*\)",$/built_at \1/p' "$REPO/manifest.asc"
     echo "gatherd $(git -C "$DIR/src" rev-parse HEAD)"
-} > "$STICK/COMPLETE.part" && mv "$STICK/COMPLETE.part" "$STICK/COMPLETE" || die "cannot finish $STICK"
+} > "$STICK/COMPLETE.part" || die "cannot write the completion marker"
+mv "$STICK/COMPLETE.part" "$STICK/COMPLETE" || die "cannot finish $STICK"
 sync -f "$STICK" || { rm -f "$STICK/COMPLETE"; die "the stick will not hold what was written to it"; }
 echo "write-stick: done, $(du -sh "$STICK" | cut -f1). Unmount it before pulling it out."
